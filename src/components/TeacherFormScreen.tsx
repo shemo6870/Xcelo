@@ -34,7 +34,8 @@ import {
   DEFAULT_BANKS,
   loadCustomOptions,
   saveCustomOptions,
-  fetchCustomOptionsFromFirestore
+  fetchCustomOptionsFromFirestore,
+  getSyncedTeacherQuotasMap
 } from '../lib/customOptions';
 
 interface TeacherFormScreenProps {
@@ -92,13 +93,13 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
     loadCustomOptions('custom_nationalities_v1', DEFAULT_NATIONALITIES)
   );
   const [sectionOptions, setSectionOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_teacher_sections_v1', DEFAULT_TEACHER_SECTIONS)
+    loadCustomOptions('custom_sections_v2', DEFAULT_TEACHER_SECTIONS)
   );
   const [trackOptions, setTrackOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_tracks_v1', DEFAULT_TRACKS)
+    loadCustomOptions('custom_tracks_v2', DEFAULT_TRACKS)
   );
   const [stageOptions, setStageOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_teacher_stages_v1', DEFAULT_TEACHER_STAGES)
+    loadCustomOptions('custom_stages_v2', DEFAULT_TEACHER_STAGES)
   );
   const [jobOptions, setJobOptions] = useState<string[]>(() => 
     loadCustomOptions('custom_teacher_jobs_v1', DEFAULT_TEACHER_JOBS)
@@ -116,7 +117,7 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
     loadCustomOptions('custom_teacher_subjects_v1', DEFAULT_SUBJECTS)
   );
   const [licenseOptions, setLicenseOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_teacher_licenses_v1', DEFAULT_LICENSES)
+    loadCustomOptions('custom_licenses_v2', DEFAULT_LICENSES)
   );
   const [classeraOptions, setClasseraOptions] = useState<string[]>(() => 
     loadCustomOptions('custom_teacher_classeras_v1', DEFAULT_CLASSERA_LEVELS)
@@ -128,15 +129,15 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
   // مزامنة الخيارات مع فايربيس في الخلفية
   useEffect(() => {
     fetchCustomOptionsFromFirestore('custom_nationalities_v1', DEFAULT_NATIONALITIES).then(setNationalityOptions);
-    fetchCustomOptionsFromFirestore('custom_teacher_sections_v1', DEFAULT_TEACHER_SECTIONS).then(setSectionOptions);
-    fetchCustomOptionsFromFirestore('custom_tracks_v1', DEFAULT_TRACKS).then(setTrackOptions);
-    fetchCustomOptionsFromFirestore('custom_teacher_stages_v1', DEFAULT_TEACHER_STAGES).then(setStageOptions);
+    fetchCustomOptionsFromFirestore('custom_sections_v2', DEFAULT_TEACHER_SECTIONS).then(setSectionOptions);
+    fetchCustomOptionsFromFirestore('custom_tracks_v2', DEFAULT_TRACKS).then(setTrackOptions);
+    fetchCustomOptionsFromFirestore('custom_stages_v2', DEFAULT_TEACHER_STAGES).then(setStageOptions);
     fetchCustomOptionsFromFirestore('custom_teacher_jobs_v1', DEFAULT_TEACHER_JOBS).then(setJobOptions);
     fetchCustomOptionsFromFirestore('custom_teacher_quotas_v1', DEFAULT_QUOTAS).then(setQuotaOptions);
     fetchCustomOptionsFromFirestore('custom_teacher_qualifications_v1', DEFAULT_TEACHER_QUALIFICATIONS).then(setQualificationOptions);
     fetchCustomOptionsFromFirestore('custom_teacher_specializations_v1', DEFAULT_TEACHER_SPECIALIZATIONS).then(setSpecializationOptions);
     fetchCustomOptionsFromFirestore('custom_teacher_subjects_v1', DEFAULT_SUBJECTS).then(setSubjectOptions);
-    fetchCustomOptionsFromFirestore('custom_teacher_licenses_v1', DEFAULT_LICENSES).then(setLicenseOptions);
+    fetchCustomOptionsFromFirestore('custom_licenses_v2', DEFAULT_LICENSES).then(setLicenseOptions);
     fetchCustomOptionsFromFirestore('custom_teacher_classeras_v1', DEFAULT_CLASSERA_LEVELS).then(setClasseraOptions);
     fetchCustomOptionsFromFirestore('custom_banks_v1', DEFAULT_BANKS).then(setBankOptions);
   }, []);
@@ -145,17 +146,17 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
   const [jobNum, setJobNum] = useState('');
   const [name, setName] = useState('');
   const [nationality, setNationality] = useState(nationalityOptions[0] || 'سعودي');
-  const [section, setSection] = useState(sectionOptions[0] || 'بنين');
-  const [track, setTrack] = useState(trackOptions[0] || 'أهلي');
-  const [stage, setStage] = useState(stageOptions[0] || 'ابتدائي');
+  const [section, setSection] = useState(() => sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين'));
+  const [track, setTrack] = useState(trackOptions[0] || 'مسار أهلي');
+  const [stage, setStage] = useState(stageOptions[0] || 'تمهيدي');
   const [jobTitle, setJobTitle] = useState(jobOptions[0] || 'معلم');
   const [nationalId, setNationalId] = useState('');
   const [phone, setPhone] = useState('');
-  const [quota, setQuota] = useState('24');
+  const [quota, setQuota] = useState('');
   const [qualification, setQualification] = useState(qualificationOptions[0] || 'بكالوريوس');
   const [specialization, setSpecialization] = useState(specializationOptions[0] || 'رياضيات');
   const [subject, setSubject] = useState(subjectOptions[0] || 'رياضيات');
-  const [license, setLicense] = useState(licenseOptions[0] || '1');
+  const [license, setLicense] = useState(licenseOptions[0] || 'لا يوجد');
   const [classera, setClassera] = useState(classeraOptions[0] || 'ممارس');
   const [email, setEmail] = useState('');
   const [ibanDigits, setIbanDigits] = useState('');
@@ -202,15 +203,15 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
         break;
       case 'section':
         setSectionOptions(newOpts);
-        storageKey = 'custom_teacher_sections_v1';
+        storageKey = 'custom_sections_v2';
         break;
       case 'track':
         setTrackOptions(newOpts);
-        storageKey = 'custom_tracks_v1';
+        storageKey = 'custom_tracks_v2';
         break;
       case 'stage':
         setStageOptions(newOpts);
-        storageKey = 'custom_teacher_stages_v1';
+        storageKey = 'custom_stages_v2';
         break;
       case 'job':
         setJobOptions(newOpts);
@@ -234,7 +235,7 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
         break;
       case 'license':
         setLicenseOptions(newOpts);
-        storageKey = 'custom_teacher_licenses_v1';
+        storageKey = 'custom_licenses_v2';
         break;
       case 'classera':
         setClasseraOptions(newOpts);
@@ -462,17 +463,20 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
     setJobNum(teacher.jobNum || '');
     setName(teacher.name || '');
     setNationality(teacher.nationality || 'سعودي');
-    setSection(teacher.section || 'بنين');
-    setTrack(teacher.track || trackOptions[0] || 'أهلي');
-    setStage(teacher.stage || stageOptions[0] || 'ابتدائي');
+    setSection(teacher.section === 'إدارة المجمع' ? 'إدارة مجمع' : (teacher.section || 'بنين'));
+    setTrack(teacher.track || trackOptions[0] || 'مسار أهلي');
+    setStage(teacher.stage || stageOptions[0] || 'تمهيدي');
     setJobTitle(teacher.jobTitle || jobOptions[0] || 'معلم');
     setNationalId(teacher.nationalId || '');
     setPhone(teacher.phone || '');
-    setQuota(teacher.quota || '24');
+    const syncedQuotas = getSyncedTeacherQuotasMap();
+    const autoQuota = syncedQuotas[(teacher.name || '').trim()] || teacher.quota || '';
+    setQuota(String(autoQuota));
     setQualification(teacher.qualification || 'بكالوريوس');
     setSpecialization(teacher.specialization || 'رياضيات');
     setSubject(teacher.subject || 'رياضيات');
-    setLicense(teacher.license === '1' ? '1' : '0');
+    const cleanedLicense = (!teacher.license || teacher.license === '0') ? 'لا يوجد' : teacher.license;
+    setLicense(cleanedLicense);
 
     const currentClassera = teacher.classera === 'قائد' ? 'محترف' : (teacher.classera || 'ممارس');
     setClassera(currentClassera);
@@ -499,17 +503,17 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
     setJobNum('');
     setName('');
     setNationality(nationalityOptions[0] || 'سعودي');
-    setSection(sectionOptions[0] || 'بنين');
-    setTrack(trackOptions[0] || 'أهلي');
-    setStage(stageOptions[0] || 'ابتدائي');
+    setSection(sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين'));
+    setTrack(trackOptions[0] || 'مسار أهلي');
+    setStage(stageOptions[0] || 'تمهيدي');
     setJobTitle(jobOptions[0] || 'معلم');
     setNationalId('');
     setPhone('');
-    setQuota(quotaOptions.includes('24') ? '24' : (quotaOptions[0] || '24'));
+    setQuota('');
     setQualification(qualificationOptions[0] || 'بكالوريوس');
     setSpecialization(specializationOptions[0] || 'رياضيات');
     setSubject(subjectOptions[0] || 'رياضيات');
-    setLicense(licenseOptions[0] || '1');
+    setLicense(licenseOptions[0] || 'لا يوجد');
     setClassera(classeraOptions[0] || 'ممارس');
     setEmail('');
     setIbanDigits('');
@@ -707,13 +711,8 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
 
   const modalContent = (
     <div 
-      className="fixed inset-0 z-[9999] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3 md:p-4 overscroll-contain" 
+      className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
       dir="rtl"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !teacherToDelete) {
-          onBack();
-        }
-      }}
     >
       {/* نافذة تأكيد الحذف المنبثقة والآمنة داخلياً */}
       {teacherToDelete && (
@@ -749,8 +748,8 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
         </div>
       )}
 
-      {/* بطاقة النافذة المنبثقة الرئيسية - أطول وبدون اسكرول مع شريط أزرار سفلي مثبت ودائم الظهور */}
-      <div className="relative w-full max-w-5xl lg:max-w-6xl h-auto max-h-[96vh] bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col justify-between my-auto animate-in fade-in zoom-in-95 duration-150 overscroll-contain">
+      {/* بطاقة النافذة الرئيسية - ملء الشاشة بالكامل */}
+      <div className="relative w-full h-full bg-white overflow-hidden flex flex-col justify-between animate-in fade-in duration-150 overscroll-contain">
         
         {/* 1. شريط العنوان العلوي (مضغوط وأنيق ومثبت) */}
         <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 shadow-xs flex items-center justify-between shrink-0">
@@ -1057,9 +1056,9 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
                 />
               </div>
 
-              {/* 7. نصاب المعلم (الحصص من 1 إلى 35 مع إدارة للأدمن) */}
+              {/* 7. نصاب المعلم (غير نشط — يُملأ تلقائياً من نصاب المعلم في العلاقات التدريسية) */}
               <ManagedSelectField
-                label="نصاب المعلم (1 إلى 35)"
+                label="نصاب المعلم"
                 icon={<GraduationCap size={13} className="text-teal-600" />}
                 value={quota}
                 onChange={setQuota}
@@ -1068,6 +1067,9 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
                 onManageOptions={() => openOptionManager('quota', 'نصاب المعلم', quotaOptions, 'teal')}
                 isAdmin={isAdmin}
                 accentColor="teal"
+                disabled={true}
+                disabledPlaceholder="يُملأ تلقائياً من العلاقات التدريسية"
+                helperBadge="تلقائي من العلاقات التدريسية"
               />
 
               {/* 8. المؤهل (خلية اختيارات مع إدارة للأدمن) */}

@@ -466,7 +466,7 @@ export const getDailyPeriodsFromFirestore = async (complexName: string, academic
 
 export const saveSubjectQuotaToFirestore = async (
   key: string,
-  subjects: Array<{ id: string; name: string; periods: number }>
+  subjects: Array<{ id: string; name: string; periods: number; notes?: string }>
 ): Promise<any> => {
   try {
     const cleanKey = key.replace(/\//g, '-').replace(/\s+/g, '_');
@@ -484,7 +484,7 @@ export const saveSubjectQuotaToFirestore = async (
 
 export const getSubjectQuotaFromFirestore = async (
   key: string
-): Promise<Array<{ id: string; name: string; periods: number }> | null> => {
+): Promise<Array<{ id: string; name: string; periods: number; notes?: string }> | null> => {
   try {
     const cleanKey = key.replace(/\//g, '-').replace(/\s+/g, '_');
     const docRef = doc(db, 'subject_quotas', cleanKey);

@@ -86,13 +86,13 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     loadCustomOptions('custom_nationalities_v1', DEFAULT_NATIONALITIES)
   );
   const [sectionOptions, setSectionOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_admin_sections_v1', DEFAULT_ADMIN_SECTIONS)
+    loadCustomOptions('custom_sections_v2', DEFAULT_ADMIN_SECTIONS)
   );
   const [trackOptions, setTrackOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_tracks_v1', DEFAULT_TRACKS)
+    loadCustomOptions('custom_tracks_v2', DEFAULT_TRACKS)
   );
   const [stageOptions, setStageOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_admin_stages_v1', DEFAULT_ADMIN_STAGES)
+    loadCustomOptions('custom_stages_v2', DEFAULT_ADMIN_STAGES)
   );
   const [jobOptions, setJobOptions] = useState<string[]>(() => 
     loadCustomOptions('custom_admin_jobs_v1', DEFAULT_ADMIN_JOBS)
@@ -104,7 +104,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     loadCustomOptions('custom_admin_specializations_v1', DEFAULT_ADMIN_SPECIALIZATIONS)
   );
   const [licenseOptions, setLicenseOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_admin_licenses_v1', DEFAULT_LICENSES)
+    loadCustomOptions('custom_licenses_v2', DEFAULT_LICENSES)
   );
   const [bankOptions, setBankOptions] = useState<string[]>(() => 
     loadCustomOptions('custom_banks_v1', DEFAULT_BANKS)
@@ -113,13 +113,13 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
   // مزامنة الخيارات مع فايربيس في الخلفية
   useEffect(() => {
     fetchCustomOptionsFromFirestore('custom_nationalities_v1', DEFAULT_NATIONALITIES).then(setNationalityOptions);
-    fetchCustomOptionsFromFirestore('custom_admin_sections_v1', DEFAULT_ADMIN_SECTIONS).then(setSectionOptions);
-    fetchCustomOptionsFromFirestore('custom_tracks_v1', DEFAULT_TRACKS).then(setTrackOptions);
-    fetchCustomOptionsFromFirestore('custom_admin_stages_v1', DEFAULT_ADMIN_STAGES).then(setStageOptions);
+    fetchCustomOptionsFromFirestore('custom_sections_v2', DEFAULT_ADMIN_SECTIONS).then(setSectionOptions);
+    fetchCustomOptionsFromFirestore('custom_tracks_v2', DEFAULT_TRACKS).then(setTrackOptions);
+    fetchCustomOptionsFromFirestore('custom_stages_v2', DEFAULT_ADMIN_STAGES).then(setStageOptions);
     fetchCustomOptionsFromFirestore('custom_admin_jobs_v1', DEFAULT_ADMIN_JOBS).then(setJobOptions);
     fetchCustomOptionsFromFirestore('custom_admin_qualifications_v1', DEFAULT_ADMIN_QUALIFICATIONS).then(setQualificationOptions);
     fetchCustomOptionsFromFirestore('custom_admin_specializations_v1', DEFAULT_ADMIN_SPECIALIZATIONS).then(setSpecializationOptions);
-    fetchCustomOptionsFromFirestore('custom_admin_licenses_v1', DEFAULT_LICENSES).then(setLicenseOptions);
+    fetchCustomOptionsFromFirestore('custom_licenses_v2', DEFAULT_LICENSES).then(setLicenseOptions);
     fetchCustomOptionsFromFirestore('custom_banks_v1', DEFAULT_BANKS).then(setBankOptions);
   }, []);
 
@@ -127,20 +127,34 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
   const [jobNum, setJobNum] = useState('');
   const [name, setName] = useState('');
   const [nationality, setNationality] = useState(nationalityOptions[0] || 'سعودي');
-  const [section, setSection] = useState(sectionOptions[0] || 'إدارة المجمع');
-  const [track, setTrack] = useState(trackOptions[0] || 'أهلي');
-  const [stage, setStage] = useState(stageOptions[0] || 'إدارة المجمع');
+  const [section, setSection] = useState(sectionOptions[0] || 'إدارة مجمع');
+  const [track, setTrack] = useState(trackOptions[0] || 'مسار أهلي');
+  const [stage, setStage] = useState(() => {
+    const initialSec = sectionOptions[0] || 'إدارة مجمع';
+    return (initialSec === 'إدارة مجمع' || initialSec === 'إدارة المجمع') ? '' : (stageOptions[0] || 'تمهيدي');
+  });
   const [jobTitle, setJobTitle] = useState(jobOptions[0] || 'مدير مدرسة');
   const [nationalId, setNationalId] = useState('');
   const [phone, setPhone] = useState('');
   const [qualification, setQualification] = useState(qualificationOptions[0] || 'بكالوريوس');
   const [specialization, setSpecialization] = useState(specializationOptions[0] || 'إدارة أعمال / إدارة عامة');
-  const [license, setLicense] = useState(licenseOptions[0] || '1');
+  const [license, setLicense] = useState(licenseOptions[0] || 'لا يوجد');
   const [email, setEmail] = useState('');
   const [ibanDigits, setIbanDigits] = useState('');
   const [bank, setBank] = useState(bankOptions[0] || 'مصرف الراجحي');
   const [startDate, setStartDate] = useState('');
   const [birthDate, setBirthDate] = useState('');
+
+  const isComplexAdminSection = section === 'إدارة مجمع' || section === 'إدارة المجمع';
+
+  const handleSectionChange = (newSec: string) => {
+    setSection(newSec);
+    if (newSec === 'إدارة مجمع' || newSec === 'إدارة المجمع') {
+      setStage('');
+    } else if (!stage) {
+      setStage(stageOptions[0] || 'تمهيدي');
+    }
+  };
 
   // حالة نافذة إدارة الخيارات للأدمن
   const [optionManager, setOptionManager] = useState<{
@@ -181,15 +195,15 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
         break;
       case 'section':
         setSectionOptions(newOpts);
-        storageKey = 'custom_admin_sections_v1';
+        storageKey = 'custom_sections_v2';
         break;
       case 'track':
         setTrackOptions(newOpts);
-        storageKey = 'custom_tracks_v1';
+        storageKey = 'custom_tracks_v2';
         break;
       case 'stage':
         setStageOptions(newOpts);
-        storageKey = 'custom_admin_stages_v1';
+        storageKey = 'custom_stages_v2';
         break;
       case 'job':
         setJobOptions(newOpts);
@@ -205,7 +219,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
         break;
       case 'license':
         setLicenseOptions(newOpts);
-        storageKey = 'custom_admin_licenses_v1';
+        storageKey = 'custom_licenses_v2';
         break;
       case 'bank':
         setBankOptions(newOpts);
@@ -419,15 +433,22 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     setJobNum(admin.jobNum || '');
     setName(admin.name || '');
     setNationality(admin.nationality || 'سعودي');
-    setSection(admin.section || 'إدارة المجمع');
-    setTrack(admin.track || trackOptions[0] || 'أهلي');
-    setStage(admin.stage || stageOptions[0] || 'إدارة المجمع');
+    const normalizedSec = (admin.section === 'إدارة المجمع') ? 'إدارة مجمع' : (admin.section || 'إدارة مجمع');
+    setSection(normalizedSec);
+    setTrack(admin.track || trackOptions[0] || 'مسار أهلي');
+    if (normalizedSec === 'إدارة مجمع' || normalizedSec === 'إدارة المجمع') {
+      setStage('');
+    } else {
+      const cleanedStage = (admin.stage === 'إدارة المجمع' || admin.stage === 'إدارة مجمع') ? '' : (admin.stage || stageOptions[0] || 'تمهيدي');
+      setStage(cleanedStage);
+    }
     setJobTitle(admin.jobTitle || jobOptions[0] || 'مدير مدرسة');
     setNationalId(admin.nationalId || '');
     setPhone(admin.phone || '');
     setQualification(admin.qualification || 'بكالوريوس');
     setSpecialization(admin.specialization || 'إدارة أعمال / إدارة عامة');
-    setLicense(admin.license === '1' ? '1' : '0');
+    const cleanedLicense = (!admin.license || admin.license === '0') ? 'لا يوجد' : admin.license;
+    setLicense(cleanedLicense);
     setEmail(admin.email || '');
 
     const ibanClean = (admin.iban || '').toUpperCase().replace(/^SA/i, '').replace(/[^0-9]/g, '');
@@ -450,15 +471,16 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     setJobNum('');
     setName('');
     setNationality(nationalityOptions[0] || 'سعودي');
-    setSection(sectionOptions[0] || 'إدارة المجمع');
-    setTrack(trackOptions[0] || 'أهلي');
-    setStage(stageOptions[0] || 'إدارة المجمع');
+    const defaultSec = sectionOptions[0] || 'إدارة مجمع';
+    setSection(defaultSec);
+    setTrack(trackOptions[0] || 'مسار أهلي');
+    setStage((defaultSec === 'إدارة مجمع' || defaultSec === 'إدارة المجمع') ? '' : (stageOptions[0] || 'تمهيدي'));
     setJobTitle(jobOptions[0] || 'مدير مدرسة');
     setNationalId('');
     setPhone('');
     setQualification(qualificationOptions[0] || 'بكالوريوس');
     setSpecialization(specializationOptions[0] || 'إدارة أعمال / إدارة عامة');
-    setLicense(licenseOptions[0] || '1');
+    setLicense(licenseOptions[0] || 'لا يوجد');
     setEmail('');
     setIbanDigits('');
     setBank(bankOptions[0] || 'مصرف الراجحي');
@@ -492,7 +514,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
       nationality: nationality.trim(),
       section: section.trim(),
       track: track.trim(),
-      stage: stage.trim(),
+      stage: isComplexAdminSection ? '' : stage.trim(),
       jobTitle: jobTitle.trim(),
       nationalId: nationalId.trim(),
       phone: phone.trim(),
@@ -562,7 +584,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
       nationality: nationality.trim(),
       section: section.trim(),
       track: track.trim(),
-      stage: stage.trim(),
+      stage: isComplexAdminSection ? '' : stage.trim(),
       jobTitle: jobTitle.trim(),
       nationalId: nationalId.trim(),
       phone: phone.trim(),
@@ -649,13 +671,8 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
 
   const modalContent = (
     <div 
-      className="fixed inset-0 z-[9999] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3 md:p-4 overscroll-contain" 
+      className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
       dir="rtl"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !adminToDelete) {
-          onBack();
-        }
-      }}
     >
       {/* نافذة تأكيد الحذف المنبثقة والآمنة داخلياً */}
       {adminToDelete && (
@@ -691,8 +708,8 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
         </div>
       )}
 
-      {/* بطاقة النافذة المنبثقة الرئيسية - الكادر الإداري */}
-      <div className="relative w-full max-w-5xl lg:max-w-6xl h-auto max-h-[96vh] bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col justify-between my-auto animate-in fade-in zoom-in-95 duration-150 overscroll-contain">
+      {/* بطاقة النافذة الرئيسية - الكادر الإداري ملء الشاشة بالكامل */}
+      <div className="relative w-full h-full bg-white overflow-hidden flex flex-col justify-between animate-in fade-in duration-150 overscroll-contain">
         
         {/* 1. شريط العنوان العلوي (مضغوط وأنيق ومثبت) */}
         <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 shadow-xs flex items-center justify-between shrink-0">
@@ -915,12 +932,12 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
                 accentColor="indigo"
               />
 
-              {/* 4. القسم (إدارة المجمع / بنين / بنات مع إدارة للأدمن) */}
+              {/* 4. القسم (موحد في كل البطاقات مع إدارة للأدمن) */}
               <ManagedSelectField
                 label="القسم"
                 icon={<Users size={13} className="text-indigo-600" />}
                 value={section}
-                onChange={setSection}
+                onChange={handleSectionChange}
                 options={sectionOptions}
                 onManageOptions={() => openOptionManager('section', 'القسم', sectionOptions, 'indigo')}
                 isAdmin={isAdmin}
@@ -939,16 +956,19 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
                 accentColor="indigo"
               />
 
-              {/* 6. المرحلة (تحت القسم مباشرة مع إمكانية إدارة الخيارات للأدمن) */}
+              {/* 6. المرحلة (غير نشطة عند اختيار إدارة مجمع لأن إدارة المجمع ليس لها مرحلة) */}
               <ManagedSelectField
                 label="المرحلة"
                 icon={<BookOpen size={13} className="text-indigo-600" />}
-                value={stage}
+                value={isComplexAdminSection ? '' : stage}
                 onChange={setStage}
                 options={stageOptions}
                 onManageOptions={() => openOptionManager('stage', 'المرحلة', stageOptions, 'indigo')}
                 isAdmin={isAdmin}
                 accentColor="indigo"
+                disabled={isComplexAdminSection}
+                disabledPlaceholder="غير متاح لقسم إدارة مجمع"
+                helperBadge={isComplexAdminSection ? 'غير نشط لإدارة المجمع' : undefined}
               />
 
               {/* 7. الوظيفة (تحت القسم مباشرة مع إمكانية إدارة الخيارات للأدمن) */}

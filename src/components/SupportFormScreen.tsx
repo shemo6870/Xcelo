@@ -73,10 +73,10 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
     loadCustomOptions('custom_nationalities_v1', DEFAULT_NATIONALITIES)
   );
   const [sectionOptions, setSectionOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_support_sections_v1', DEFAULT_SUPPORT_SECTIONS)
+    loadCustomOptions('custom_sections_v2', DEFAULT_SUPPORT_SECTIONS)
   );
   const [stageOptions, setStageOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_support_stages_v1', DEFAULT_SUPPORT_STAGES)
+    loadCustomOptions('custom_stages_v2', DEFAULT_SUPPORT_STAGES)
   );
   const [jobOptions, setJobOptions] = useState<string[]>(() => 
     loadCustomOptions('custom_support_jobs_v1', DEFAULT_SUPPORT_JOBS)
@@ -88,8 +88,8 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
   // مزامنة الخيارات مع فايربيس في الخلفية
   useEffect(() => {
     fetchCustomOptionsFromFirestore('custom_nationalities_v1', DEFAULT_NATIONALITIES).then(setNationalityOptions);
-    fetchCustomOptionsFromFirestore('custom_support_sections_v1', DEFAULT_SUPPORT_SECTIONS).then(setSectionOptions);
-    fetchCustomOptionsFromFirestore('custom_support_stages_v1', DEFAULT_SUPPORT_STAGES).then(setStageOptions);
+    fetchCustomOptionsFromFirestore('custom_sections_v2', DEFAULT_SUPPORT_SECTIONS).then(setSectionOptions);
+    fetchCustomOptionsFromFirestore('custom_stages_v2', DEFAULT_SUPPORT_STAGES).then(setStageOptions);
     fetchCustomOptionsFromFirestore('custom_support_jobs_v1', DEFAULT_SUPPORT_JOBS).then(setJobOptions);
     fetchCustomOptionsFromFirestore('custom_banks_v1', DEFAULT_BANKS).then(setBankOptions);
   }, []);
@@ -99,8 +99,8 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
   const [jobNum, setJobNum] = useState('');
   const [name, setName] = useState('');
   const [nationality, setNationality] = useState(nationalityOptions[0] || 'سعودي');
-  const [section, setSection] = useState(sectionOptions[0] || 'إدارة المجمع');
-  const [stage, setStage] = useState(stageOptions[0] || 'إدارة المجمع');
+  const [section, setSection] = useState(sectionOptions[0] || 'إدارة مجمع');
+  const [stage, setStage] = useState(stageOptions[0] || 'تمهيدي');
   const [jobTitle, setJobTitle] = useState(jobOptions[0] || 'عامل');
   const [nationalId, setNationalId] = useState('');
   const [phone, setPhone] = useState('');
@@ -149,11 +149,11 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
         break;
       case 'section':
         setSectionOptions(newOpts);
-        storageKey = 'custom_support_sections_v1';
+        storageKey = 'custom_sections_v2';
         break;
       case 'stage':
         setStageOptions(newOpts);
-        storageKey = 'custom_support_stages_v1';
+        storageKey = 'custom_stages_v2';
         break;
       case 'job':
         setJobOptions(newOpts);
@@ -363,8 +363,8 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
     setJobNum(staff.jobNum || '');
     setName(staff.name || '');
     setNationality(staff.nationality || 'سعودي');
-    setSection(staff.section || 'إدارة المجمع');
-    setStage(staff.stage || stageOptions[0] || 'إدارة المجمع');
+    setSection(staff.section === 'إدارة المجمع' ? 'إدارة مجمع' : (staff.section || 'إدارة مجمع'));
+    setStage(staff.stage || stageOptions[0] || 'تمهيدي');
     setJobTitle(staff.jobTitle || jobOptions[0] || 'عامل');
     setNationalId(staff.nationalId || '');
     setPhone(staff.phone || '');
@@ -391,8 +391,8 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
     setJobNum('');
     setName('');
     setNationality(nationalityOptions[0] || 'سعودي');
-    setSection(sectionOptions[0] || 'إدارة المجمع');
-    setStage(stageOptions[0] || 'إدارة المجمع');
+    setSection(sectionOptions[0] || 'إدارة مجمع');
+    setStage(stageOptions[0] || 'تمهيدي');
     setJobTitle(jobOptions[0] || 'عامل');
     setNationalId('');
     setPhone('');
@@ -581,13 +581,8 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
 
   const modalContent = (
     <div 
-      className="fixed inset-0 z-[9999] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3 md:p-4 overscroll-contain" 
+      className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
       dir="rtl"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !staffToDelete) {
-          onBack();
-        }
-      }}
     >
       {/* نافذة تأكيد الحذف المنبثقة والآمنة داخلياً */}
       {staffToDelete && (
@@ -623,8 +618,8 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
         </div>
       )}
 
-      {/* بطاقة النافذة المنبثقة الرئيسية - الخدمات المساندة */}
-      <div className="relative w-full max-w-5xl lg:max-w-6xl h-auto max-h-[96vh] bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col justify-between my-auto animate-in fade-in zoom-in-95 duration-150 overscroll-contain">
+      {/* بطاقة النافذة الرئيسية - الخدمات المساندة ملء الشاشة بالكامل */}
+      <div className="relative w-full h-full bg-white overflow-hidden flex flex-col justify-between animate-in fade-in duration-150 overscroll-contain">
         
         {/* 1. شريط العنوان العلوي (مضغوط وأنيق ومثبت) */}
         <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 shadow-xs flex items-center justify-between shrink-0">

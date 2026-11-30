@@ -15,6 +15,9 @@ export interface ManagedSelectFieldProps {
   id?: string;
   dir?: 'rtl' | 'ltr';
   containerClassName?: string;
+  disabled?: boolean;
+  disabledPlaceholder?: string;
+  helperBadge?: string;
 }
 
 export const ManagedSelectField: React.FC<ManagedSelectFieldProps> = ({
@@ -30,7 +33,10 @@ export const ManagedSelectField: React.FC<ManagedSelectFieldProps> = ({
   formatOptionLabel,
   id,
   dir = 'rtl',
-  containerClassName = ''
+  containerClassName = '',
+  disabled = false,
+  disabledPlaceholder,
+  helperBadge
 }) => {
   const getBadgeClasses = () => {
     switch (accentColor) {
@@ -71,47 +77,62 @@ export const ManagedSelectField: React.FC<ManagedSelectFieldProps> = ({
 
   return (
     <div className={containerClassName}>
-      <label className="flex items-center justify-between text-[11px] sm:text-xs font-bold text-slate-700 mb-0.5">
-        <div className="flex items-center gap-1">
+      <label className="flex items-center justify-between text-[11px] sm:text-xs font-bold text-slate-700 mb-0.5 gap-1">
+        <div className="flex items-center gap-1 min-w-0">
           {icon}
-          <span>{label}:</span>
+          <span className="truncate">{label}:</span>
           {required && <span className="text-red-500">*</span>}
         </div>
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={onManageOptions}
-            className={`text-[10px] ${badgeClass} px-1.5 py-0.5 rounded-md font-bold flex items-center gap-0.5 transition-all cursor-pointer`}
-            title={`إضافة أو حذف خيارات «${label}»`}
-          >
-            <Plus size={10} />
-            <span>إدارة الخيارات</span>
-          </button>
+        {helperBadge ? (
+          <span className="text-[10px] text-slate-500 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded-md font-bold shrink-0">
+            {helperBadge}
+          </span>
+        ) : (
+          isAdmin && !disabled && (
+            <button
+              type="button"
+              onClick={onManageOptions}
+              className={`text-[10px] ${badgeClass} px-1.5 py-0.5 rounded-md font-bold flex items-center gap-0.5 transition-all cursor-pointer shrink-0`}
+              title={`إضافة أو حذف خيارات «${label}»`}
+            >
+              <Plus size={10} />
+              <span>إدارة الخيارات</span>
+            </button>
+          )
         )}
       </label>
 
       <select
         id={id}
         dir={dir}
-        value={value}
+        value={disabled && disabledPlaceholder && !value ? '' : value}
+        disabled={disabled}
         onChange={(e) => {
+          if (disabled) return;
           if (e.target.value === '__ADD_NEW__') {
             onManageOptions();
           } else {
             onChange(e.target.value);
           }
         }}
-        className={`w-full py-1.5 px-3 bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 rounded-lg text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 ${focusClass} transition-all cursor-pointer`}
+        className={`w-full py-1.5 px-3 border rounded-lg text-xs sm:text-sm font-bold transition-all ${
+          disabled
+            ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+            : `bg-slate-50 hover:bg-white focus:bg-white border-slate-300 text-slate-900 focus:outline-none focus:ring-2 ${focusClass} cursor-pointer`
+        }`}
       >
+        {disabled && disabledPlaceholder && !value && (
+          <option value="">{disabledPlaceholder}</option>
+        )}
         {value && !options.includes(value) && (
-          <option value={value}>{value}</option>
+          <option value={value}>{formatOptionLabel ? formatOptionLabel(value) : value}</option>
         )}
         {options.map((opt) => (
           <option key={opt} value={opt}>
             {formatOptionLabel ? formatOptionLabel(opt) : opt}
           </option>
         ))}
-        {isAdmin && (
+        {isAdmin && !disabled && (
           <option value="__ADD_NEW__" className="text-blue-700 font-bold bg-blue-50">
             + إدارة / إضافة خيار جديد...
           </option>

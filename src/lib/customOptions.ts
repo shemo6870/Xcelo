@@ -47,20 +47,29 @@ export const DEFAULT_NATIONALITIES = [
   'فلبيني'
 ];
 
-// 2. الأقسام
-export const DEFAULT_TEACHER_SECTIONS = ['بنين', 'بنات'];
-export const DEFAULT_ADMIN_SECTIONS = ['إدارة المجمع', 'بنين', 'بنات'];
-export const DEFAULT_SUPPORT_SECTIONS = ['إدارة المجمع', 'بنين', 'بنات'];
+// 2. الأقسام الموحدة في كافة البطاقات
+export const DEFAULT_UNIFIED_SECTIONS = [
+  'إدارة مجمع',
+  'خدمات مساندة',
+  'بنين',
+  'بنات',
+  'قبول وتسجيل'
+];
+export const DEFAULT_TEACHER_SECTIONS = DEFAULT_UNIFIED_SECTIONS;
+export const DEFAULT_ADMIN_SECTIONS = DEFAULT_UNIFIED_SECTIONS;
+export const DEFAULT_SUPPORT_SECTIONS = DEFAULT_UNIFIED_SECTIONS;
 
 // 2.5 المسارات (مشتركة بين الكوادر والبطاقات مع إدارة للأدمن)
 export const DEFAULT_TRACKS = [
-  'أهلي',
-  'دولي',
+  'مسار أهلي',
+  'مسار دولي',
   'دبلومة أمريكية',
-  'نون',
-  'مصري',
+  'مسار نون',
+  'مسار مصري',
+  'مسار فرنسي',
+  'مسار عالمي',
   'تربية خاصة',
-  'فرنسي'
+  'تحفيظ قرآن'
 ];
 
 // مسارات المرحلة الثانوية التخصصية
@@ -81,29 +90,28 @@ export const DEFAULT_SPECIAL_ED_TRACKS = [
   'تعدد الإعاقات'
 ];
 
-// أقسام إحصاء الطلاب
-export const DEFAULT_STUDENT_SECTIONS = ['بنين', 'بنات'];
+// أقسام إحصاء الطلاب (موحدة مع كل البطاقات)
+export const DEFAULT_STUDENT_SECTIONS = DEFAULT_UNIFIED_SECTIONS;
 
-// مراحل البنين (بدون تمهيدي حسب طلب المستخدم)
-export const DEFAULT_BOYS_STAGES = [
-  'ابتدائي',
-  'متوسط',
-  'ثانوي'
-];
-
-// مراحل البنات (تتضمن تمهيدي)
-export const DEFAULT_GIRLS_STAGES = [
+// المراحل الموحدة في كل البطاقات
+export const DEFAULT_UNIFIED_STAGES = [
   'تمهيدي',
-  'ابتدائي',
-  'متوسط',
-  'ثانوي'
+  'ابتدائي بنات',
+  'ابتدائي بنين',
+  'متوسط بنات',
+  'متوسط بنين',
+  'ثانوي بنات',
+  'ثانوي بنين'
 ];
+
+export const DEFAULT_BOYS_STAGES = DEFAULT_UNIFIED_STAGES;
+export const DEFAULT_GIRLS_STAGES = DEFAULT_UNIFIED_STAGES;
 
 // صفوف كل مرحلة
 export const DEFAULT_KG_GRADES = [
-  'KG 1',
-  'KG 2',
-  'KG 3'
+  'KG1',
+  'KG2',
+  'KG3'
 ];
 
 export const DEFAULT_PRIMARY_GRADES = [
@@ -132,32 +140,10 @@ export const DEFAULT_CLASS_COUNTS = [
   '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'
 ];
 
-// 3. المراحل
-export const DEFAULT_TEACHER_STAGES = [
-  'رياض أطفال',
-  'ابتدائي',
-  'متوسط',
-  'ثانوي',
-  'جميع المراحل'
-];
-
-export const DEFAULT_ADMIN_STAGES = [
-  'إدارة المجمع',
-  'رياض أطفال',
-  'ابتدائي',
-  'متوسط',
-  'ثانوي',
-  'جميع المراحل'
-];
-
-export const DEFAULT_SUPPORT_STAGES = [
-  'إدارة المجمع',
-  'رياض أطفال',
-  'ابتدائي',
-  'متوسط',
-  'ثانوي',
-  'جميع المراحل'
-];
+// 3. المراحل (موحدة في جميع البطاقات بدون إدارة المجمع)
+export const DEFAULT_TEACHER_STAGES = DEFAULT_UNIFIED_STAGES;
+export const DEFAULT_ADMIN_STAGES = DEFAULT_UNIFIED_STAGES;
+export const DEFAULT_SUPPORT_STAGES = DEFAULT_UNIFIED_STAGES;
 
 // 4. الوظائف
 export const DEFAULT_TEACHER_JOBS = [
@@ -348,7 +334,12 @@ export const DEFAULT_SUBJECTS = [
 ];
 
 // 9. الرخصة المهنية
-export const DEFAULT_LICENSES = ['0', '1', 'سارية', 'منتهية', 'غير محدد'];
+export const DEFAULT_LICENSES = [
+  'لا يوجد',
+  'معلم ممارس',
+  'قيادة مدرسية',
+  'معلم خبير'
+];
 
 // 10. مستويات كلاسيرا
 export const DEFAULT_CLASSERA_LEVELS = [
@@ -426,3 +417,30 @@ export const fetchCustomOptionsFromFirestore = async (key: string, fallback: str
   }
   return loadCustomOptions(key, fallback);
 };
+
+// مزامنة نصاب المعلم تلقائياً بين العلاقات التدريسية وبطاقة بيانات الكادر التعليمي
+export const SYNCED_TEACHER_QUOTAS_KEY = 'synced_teacher_quotas_map_v1';
+
+export const getSyncedTeacherQuotasMap = (): Record<string, string> => {
+  try {
+    const raw = localStorage.getItem(SYNCED_TEACHER_QUOTAS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return parsed;
+      }
+    }
+  } catch {}
+  return {};
+};
+
+export const saveSyncedTeacherQuotaLocal = (teacherName: string, quota: string | number): void => {
+  const cleanName = (teacherName || '').trim();
+  if (!cleanName) return;
+  try {
+    const current = getSyncedTeacherQuotasMap();
+    current[cleanName] = String(quota);
+    localStorage.setItem(SYNCED_TEACHER_QUOTAS_KEY, JSON.stringify(current));
+  } catch {}
+};
+

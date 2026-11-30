@@ -4,7 +4,7 @@ import {
   Check, X, ChevronDown, ChevronLeft, ChevronRight,
   Save, Plus, Trash2, RotateCcw, 
   Clock, FileSpreadsheet, Filter, Edit3, BookOpen,
-  User, Users, AlertCircle, AlertTriangle, UserPlus
+  User, Users, AlertCircle, AlertTriangle, UserPlus, MessageSquare
 } from 'lucide-react';
 import { ManagedSelectField } from './ManagedSelectField';
 import { OptionManagerModal } from './OptionManagerModal';
@@ -13,7 +13,9 @@ import {
   saveCustomOptions, 
   fetchCustomOptionsFromFirestore,
   DEFAULT_SPECIAL_ED_TRACKS,
-  DEFAULT_TEACHER_SECTIONS
+  DEFAULT_UNIFIED_SECTIONS,
+  DEFAULT_TRACKS,
+  saveSyncedTeacherQuotaLocal
 } from '../lib/customOptions';
 import { 
   TimetableDailyPeriodsRecord, 
@@ -24,6 +26,7 @@ import {
   saveDailyTeacherRowsToFirestore,
   getDailyTeacherRowsFromFirestore,
   getAllStaffTeachers,
+  updateTeacherInFirestore,
   TeacherRecord
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
@@ -60,6 +63,7 @@ interface SubjectQuotaItem {
   id: string;
   name: string;
   periods: number;
+  notes?: string;
 }
 
 export interface TeacherSubjectRelation {
@@ -75,21 +79,12 @@ export interface TeacherSubjectRelation {
   originalStage?: string;
 }
 
-// خيارات نظام التعليم (نفس اختيارات المسارات: أهلي، دولي، دبلومة أمريكية...)
-export const STUDY_SYSTEM_OPTIONS = [
-  'أهلي',
-  'دولي',
-  'دبلومة أمريكية',
-  'نون',
-  'مصري',
-  'فرنسي',
-  'عالمي',
-  'تربية خاصة',
-  'تحفيظ قرآن'
-];
+// خيارات المسار (مسار أهلي، مسار دولي، دبلومة أمريكية، تربية خاصة، تحفيظ قرآن...)
+export const STUDY_SYSTEM_OPTIONS = DEFAULT_TRACKS;
 
-// خيارات المرحلة (ابتدائي، متوسط، ثانوي)
+// خيارات المرحلة (تمهيدي، ابتدائي، متوسط، ثانوي)
 export const STAGE_OPTIONS = [
+  'تمهيدي',
   'ابتدائي',
   'متوسط',
   'ثانوي'
@@ -97,6 +92,11 @@ export const STAGE_OPTIONS = [
 
 // صفوف كل مرحلة دراسية
 export const STAGE_GRADES_MAP: Record<string, string[]> = {
+  'تمهيدي': [
+    'KG1',
+    'KG2',
+    'KG3'
+  ],
   'ابتدائي': [
     'الأول الابتدائي',
     'الثاني الابتدائي',
@@ -126,7 +126,7 @@ export const SECONDARY_TRACK_OPTIONS = [
   'مسار شرعي'
 ];
 
-// مسارات التربية الخاصة (تظهر عند اختيار تربية خاصة في نظام التعليم)
+// أنواع الإعاقة (تظهر عند اختيار تربية خاصة في المسار)
 export const SPECIAL_ED_TRACK_OPTIONS = DEFAULT_SPECIAL_ED_TRACKS;
 
 // خيارات الفصل الدراسي (الفصل الدراسي الأول أو الثاني)
@@ -147,6 +147,16 @@ const DEFAULT_DAYS: DayOption[] = [
 
 export const getDefaultGradeRowsForStage = (stg: string, gradesMap?: Record<string, string[]>): GradePeriodRow[] => {
   const customList = gradesMap?.[stg] || STAGE_GRADES_MAP[stg] || [];
+
+  if (stg === 'تمهيدي' || stg.includes('تمهيدي')) {
+    const list = customList.length > 0 ? customList : ['KG1', 'KG2', 'KG3'];
+    return list.map((g, idx) => ({
+      id: `grade_kg_${idx + 1}`,
+      gradeName: g,
+      periods: { saturday: '', sunday: 6, monday: 6, tuesday: 6, wednesday: 6, thursday: 6, friday: '' },
+      planPeriods: 30
+    }));
+  }
   
   if (stg === 'متوسط' || stg.includes('متوسط')) {
     const list = customList.length > 0 ? customList : ['الأول المتوسط', 'الثاني المتوسط', 'الثالث المتوسط'];
@@ -218,6 +228,17 @@ const DEFAULT_ROWS: GradePeriodRow[] = [
     periods: { saturday: '', sunday: 7, monday: 7, tuesday: 7, wednesday: 6, thursday: 6, friday: '' },
     planPeriods: 33
   }
+];
+
+// 0. مواد مرحلة التمهيدي (KG1 - KG2 - KG3)
+export const KG_SUBJECTS: SubjectQuotaItem[] = [
+  { id: 'kg_1', name: 'القرآن الكريم', periods: 4 },
+  { id: 'kg_2', name: 'اللغة العربية', periods: 6 },
+  { id: 'kg_3', name: 'الرياضيات', periods: 5 },
+  { id: 'kg_4', name: 'اللغة الإنجليزية', periods: 4 },
+  { id: 'kg_5', name: 'العلوم والاكتشاف', periods: 3 },
+  { id: 'kg_6', name: 'الفنون والأشغال', periods: 3 },
+  { id: 'kg_7', name: 'المهارات الحياتية والنشاط', periods: 5 }
 ];
 
 // 1. مواد الصفوف الأولية بالابتدائي (أول وثاني وثالث ابتدائي)
@@ -787,6 +808,11 @@ export const getDefaultSubjectsForSelection = (
     return [];
   }
 
+  // 0. مرحلة التمهيدي (KG1 - KG2 - KG3)
+  if (stage === 'تمهيدي' || stage.includes('تمهيدي')) {
+    return [...KG_SUBJECTS];
+  }
+
   // 1. المرحلة الابتدائية
   if (stage === 'ابتدائي') {
     // صفوف أول وثاني وثالث ابتدائي
@@ -935,15 +961,15 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   // ==========================================
   // حالات شاشة نصاب الحصص للمواد (وفق طلب المستخدم مع دعم كامل لصلاحيات الأدمن)
   // ==========================================
-  // 1. خيارات نظام التعليم
+  // 1. خيارات المسار
   const [studySystemOptions, setStudySystemOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_study_systems_v1', STUDY_SYSTEM_OPTIONS)
+    loadCustomOptions('custom_tracks_v2', STUDY_SYSTEM_OPTIONS)
   );
   const [studySystem, setStudySystem] = useState<string>(() => 
-    studySystemOptions[0] || 'أهلي'
+    studySystemOptions[0] || 'مسار أهلي'
   );
 
-  // 1.5 خيارات مسار التربية الخاصة (اضطراب طيف التوحد، التربية الفكرية، تعدد الإعاقات)
+  // 1.5 خيارات نوع الإعاقة (اضطراب طيف التوحد، التربية الفكرية، تعدد الإعاقات)
   const [specialEdTrackOptions, setSpecialEdTrackOptions] = useState<string[]>(() => 
     loadCustomOptions('custom_special_ed_tracks_v1', DEFAULT_SPECIAL_ED_TRACKS)
   );
@@ -951,18 +977,18 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     specialEdTrackOptions[0] || 'اضطراب طيف التوحد'
   );
 
-  // 2. خيارات المراحل
+  // 2. خيارات المراحل (تمهيدي، ابتدائي، متوسط، ثانوي)
   const [stageOptions, setStageOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_assignment_stages_v1', STAGE_OPTIONS)
+    loadCustomOptions('custom_assignment_stages_v2', STAGE_OPTIONS)
   );
   const [selectedStage, setSelectedStage] = useState<string>(() => 
-    stageOptions[0] || 'ابتدائي'
+    stageOptions.includes('ابتدائي') ? 'ابتدائي' : (stageOptions[0] || 'ابتدائي')
   );
 
   // 3. خريطة الصفوف لكل مرحلة (قابلة للإضافة والتعديل والحذف للأدمن)
   const [stageGradesMap, setStageGradesMap] = useState<Record<string, string[]>>(() => {
     try {
-      const raw = localStorage.getItem('custom_stage_grades_map_v1');
+      const raw = localStorage.getItem('custom_stage_grades_map_v2');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') return { ...STAGE_GRADES_MAP, ...parsed };
@@ -997,14 +1023,15 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
   // مزامنة الخيارات مع فايربيس في الخلفية لضمان تطابق الأجهزة
   useEffect(() => {
-    fetchCustomOptionsFromFirestore('custom_study_systems_v1', STUDY_SYSTEM_OPTIONS).then(setStudySystemOptions);
+    fetchCustomOptionsFromFirestore('custom_tracks_v2', STUDY_SYSTEM_OPTIONS).then(setStudySystemOptions);
     fetchCustomOptionsFromFirestore('custom_special_ed_tracks_v1', DEFAULT_SPECIAL_ED_TRACKS).then(setSpecialEdTrackOptions);
-    fetchCustomOptionsFromFirestore('custom_assignment_stages_v1', STAGE_OPTIONS).then(setStageOptions);
+    fetchCustomOptionsFromFirestore('custom_assignment_stages_v2', STAGE_OPTIONS).then(setStageOptions);
     fetchCustomOptionsFromFirestore('custom_secondary_tracks_v1', SECONDARY_TRACK_OPTIONS).then(setSecondaryTrackOptions);
     fetchCustomOptionsFromFirestore('custom_semesters_v1', SEMESTER_OPTIONS).then(setSemesterOptions);
+    fetchCustomOptionsFromFirestore('custom_sections_v2', DEFAULT_UNIFIED_SECTIONS).then(setSectionOptions);
     
     try {
-      const raw = localStorage.getItem('custom_stage_grades_map_v1');
+      const raw = localStorage.getItem('custom_stage_grades_map_v2');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
@@ -1014,7 +1041,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } catch {}
   }, []);
 
-  // هل يظهر حقل مسار التربية الخاصة؟ (عند اختيار نظام التعليم تربية خاصة)
+  // هل يظهر حقل نوع الإعاقة؟ (عند اختيار تربية خاصة في المسار)
   const isSpecialEdTrackVisible = 
     studySystem === 'تربية خاصة' || 
     studySystem.includes('تربية خاصة');
@@ -1075,7 +1102,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     if (key === 'studySystem') {
       const updated = [...studySystemOptions, newOpt];
       setStudySystemOptions(updated);
-      saveCustomOptions('custom_study_systems_v1', updated);
+      saveCustomOptions('custom_tracks_v2', updated);
       setStudySystem(newOpt);
       loadSubjectsForCurrentSelection(newOpt, selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, specialEdTrack);
     } else if (key === 'specialEdTrack') {
@@ -1087,12 +1114,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } else if (key === 'stage') {
       const updated = [...stageOptions, newOpt];
       setStageOptions(updated);
-      saveCustomOptions('custom_assignment_stages_v1', updated);
+      saveCustomOptions('custom_assignment_stages_v2', updated);
       if (!stageGradesMap[newOpt]) {
         const updatedMap = { ...stageGradesMap, [newOpt]: [`الأول ${newOpt}`] };
         setStageGradesMap(updatedMap);
         try {
-          localStorage.setItem('custom_stage_grades_map_v1', JSON.stringify(updatedMap));
+          localStorage.setItem('custom_stage_grades_map_v2', JSON.stringify(updatedMap));
         } catch {}
       }
       setSelectedStage(newOpt);
@@ -1105,7 +1132,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       const updatedMap = { ...stageGradesMap, [selectedStage]: updatedGrades };
       setStageGradesMap(updatedMap);
       try {
-        localStorage.setItem('custom_stage_grades_map_v1', JSON.stringify(updatedMap));
+        localStorage.setItem('custom_stage_grades_map_v2', JSON.stringify(updatedMap));
       } catch {}
       setSelectedGrade(newOpt);
       loadSubjectsForCurrentSelection(studySystem, selectedStage, newOpt, secondaryTrack, selectedSemester, true, specialEdTrack);
@@ -1124,15 +1151,17 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } else if (key === 'dailySection') {
       const updated = [...sectionOptions, newOpt];
       setSectionOptions(updated);
-      saveCustomOptions('custom_teacher_sections_v1', updated);
+      saveCustomOptions('custom_sections_v2', updated);
       setSelectedDailySection(newOpt);
       loadDailyRowsForSelection(newOpt, selectedStage, selectedGrade, true);
     } else if (key === 'relationSection') {
       const updated = [...sectionOptions, newOpt];
       setSectionOptions(updated);
-      saveCustomOptions('custom_teacher_sections_v1', updated);
+      saveCustomOptions('custom_sections_v2', updated);
       setSelectedRelationSection(newOpt);
-      loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, newOpt);
+      if (currentStep === 2) {
+        loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, newOpt);
+      }
     }
 
     setOptionManager(prev => ({
@@ -1148,7 +1177,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     if (key === 'studySystem') {
       const updated = studySystemOptions.filter(o => o !== optToDelete);
       setStudySystemOptions(updated);
-      saveCustomOptions('custom_study_systems_v1', updated);
+      saveCustomOptions('custom_tracks_v2', updated);
       if (studySystem === optToDelete && updated.length > 0) {
         setStudySystem(updated[0]);
         loadSubjectsForCurrentSelection(updated[0], selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, specialEdTrack);
@@ -1164,7 +1193,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } else if (key === 'stage') {
       const updated = stageOptions.filter(o => o !== optToDelete);
       setStageOptions(updated);
-      saveCustomOptions('custom_assignment_stages_v1', updated);
+      saveCustomOptions('custom_assignment_stages_v2', updated);
       if (selectedStage === optToDelete && updated.length > 0) {
         handleStageChange(updated[0]);
       }
@@ -1174,7 +1203,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       const updatedMap = { ...stageGradesMap, [selectedStage]: updatedGrades };
       setStageGradesMap(updatedMap);
       try {
-        localStorage.setItem('custom_stage_grades_map_v1', JSON.stringify(updatedMap));
+        localStorage.setItem('custom_stage_grades_map_v2', JSON.stringify(updatedMap));
       } catch {}
       if (selectedGrade === optToDelete && updatedGrades.length > 0) {
         setSelectedGrade(updatedGrades[0]);
@@ -1199,7 +1228,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } else if (key === 'dailySection') {
       const updated = sectionOptions.filter(o => o !== optToDelete);
       setSectionOptions(updated);
-      saveCustomOptions('custom_teacher_sections_v1', updated);
+      saveCustomOptions('custom_sections_v2', updated);
       if (selectedDailySection === optToDelete && updated.length > 0) {
         setSelectedDailySection(updated[0]);
         loadDailyRowsForSelection(updated[0], selectedStage, selectedGrade, true);
@@ -1207,10 +1236,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } else if (key === 'relationSection') {
       const updated = sectionOptions.filter(o => o !== optToDelete);
       setSectionOptions(updated);
-      saveCustomOptions('custom_teacher_sections_v1', updated);
+      saveCustomOptions('custom_sections_v2', updated);
       if (selectedRelationSection === optToDelete && updated.length > 0) {
         setSelectedRelationSection(updated[0]);
-        loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, updated[0]);
+        if (currentStep === 2) {
+          loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, updated[0]);
+        }
       }
     }
 
@@ -1227,7 +1258,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     if (key === 'studySystem') {
       const updated = studySystemOptions.map(o => o === oldOpt ? newOpt : o);
       setStudySystemOptions(updated);
-      saveCustomOptions('custom_study_systems_v1', updated);
+      saveCustomOptions('custom_tracks_v2', updated);
       if (studySystem === oldOpt) {
         setStudySystem(newOpt);
         loadSubjectsForCurrentSelection(newOpt, selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, specialEdTrack);
@@ -1243,13 +1274,13 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } else if (key === 'stage') {
       const updated = stageOptions.map(o => o === oldOpt ? newOpt : o);
       setStageOptions(updated);
-      saveCustomOptions('custom_assignment_stages_v1', updated);
+      saveCustomOptions('custom_assignment_stages_v2', updated);
       const gradesForOld = stageGradesMap[oldOpt] || STAGE_GRADES_MAP[oldOpt] || [];
       const updatedMap = { ...stageGradesMap, [newOpt]: gradesForOld };
       delete updatedMap[oldOpt];
       setStageGradesMap(updatedMap);
       try {
-        localStorage.setItem('custom_stage_grades_map_v1', JSON.stringify(updatedMap));
+        localStorage.setItem('custom_stage_grades_map_v2', JSON.stringify(updatedMap));
       } catch {}
       if (selectedStage === oldOpt) {
         setSelectedStage(newOpt);
@@ -1260,7 +1291,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       const updatedMap = { ...stageGradesMap, [selectedStage]: updatedGrades };
       setStageGradesMap(updatedMap);
       try {
-        localStorage.setItem('custom_stage_grades_map_v1', JSON.stringify(updatedMap));
+        localStorage.setItem('custom_stage_grades_map_v2', JSON.stringify(updatedMap));
       } catch {}
       if (selectedGrade === oldOpt) {
         setSelectedGrade(newOpt);
@@ -1285,7 +1316,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } else if (key === 'dailySection') {
       const updated = sectionOptions.map(o => o === oldOpt ? newOpt : o);
       setSectionOptions(updated);
-      saveCustomOptions('custom_teacher_sections_v1', updated);
+      saveCustomOptions('custom_sections_v2', updated);
       if (selectedDailySection === oldOpt) {
         setSelectedDailySection(newOpt);
         loadDailyRowsForSelection(newOpt, selectedStage, selectedGrade, true);
@@ -1293,10 +1324,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } else if (key === 'relationSection') {
       const updated = sectionOptions.map(o => o === oldOpt ? newOpt : o);
       setSectionOptions(updated);
-      saveCustomOptions('custom_teacher_sections_v1', updated);
+      saveCustomOptions('custom_sections_v2', updated);
       if (selectedRelationSection === oldOpt) {
         setSelectedRelationSection(newOpt);
-        loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, newOpt);
+        if (currentStep === 2) {
+          loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, newOpt);
+        }
       }
     }
 
@@ -1310,11 +1343,13 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   // حالات شاشة عدد الحصص اليومية (مرتبطة بالقسم والمرحلة والصف ومعلمي الكادر التعليمي)
   // ==========================================
   const [sectionOptions, setSectionOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_teacher_sections_v1', DEFAULT_TEACHER_SECTIONS)
+    loadCustomOptions('custom_sections_v2', DEFAULT_UNIFIED_SECTIONS)
   );
   const [selectedDailySection, setSelectedDailySection] = useState<string>('بنين');
   const [selectedRelationSection, setSelectedRelationSection] = useState<string>('بنين');
-  const [selectedDailyStage, setSelectedDailyStage] = useState<string>(() => stageOptions[0] || 'ابتدائي');
+  const [selectedDailyStage, setSelectedDailyStage] = useState<string>(() =>
+    stageOptions.includes('ابتدائي') ? 'ابتدائي' : (stageOptions[0] || 'ابتدائي')
+  );
   const [days, setDays] = useState<DayOption[]>(DEFAULT_DAYS);
   const [rows, setRows] = useState<GradePeriodRow[]>([]);
   const [registeredStaff, setRegisteredStaff] = useState<TeacherRecord[]>([]);
@@ -1343,7 +1378,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const isSyncingScrollRef = useRef(false);
 
   // ==========================================
-  // حالات الخطوة 2: العلاقات التدريسية (القسم، نظام التعليم، المرحلة، الصف، وتحديد المواد للمعلمين)
+  // حالات الخطوة 2: العلاقات التدريسية (القسم، المسار، المرحلة، الصف، وتحديد المواد للمعلمين)
   // ==========================================
   const [teacherRelations, setTeacherRelations] = useState<TeacherSubjectRelation[]>([]);
   const [allGradeRelations, setAllGradeRelations] = useState<Record<string, TeacherSubjectRelation[]>>({});
@@ -1352,12 +1387,92 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
   const makeGradeKey = (stg = selectedStage, grd = selectedGrade) => `${stg}__${grd}`;
 
-  const sectionMatchesStaff = (staffSection: string | undefined, targetSection: string): boolean => {
+  const isSpecialEdSystem = (sys: string): boolean => {
+    const clean = (sys || '').trim();
+    return clean === 'تربية خاصة' || clean.includes('تربية خاصة');
+  };
+
+  const teacherMatchesTrack = (t: TeacherRecord, sys: string): boolean => {
+    const tTrack = (t.track || '').trim();
+    if (isSpecialEdSystem(sys)) {
+      return tTrack === 'تربية خاصة' || tTrack.includes('تربية خاصة');
+    }
+    return !(tTrack === 'تربية خاصة' || tTrack.includes('تربية خاصة'));
+  };
+
+  const stageMatchesStaff = (staffStage: string | undefined, targetStage: string): boolean => {
+    const tStg = (staffStage || '').trim();
+    if (!tStg) return true;
+    if (targetStage === 'تمهيدي' || targetStage.includes('تمهيدي')) {
+      return tStg.includes('تمهيدي') || tStg.includes('رياض') || tStg.toLowerCase().includes('kg');
+    }
+    return tStg === targetStage || tStg.includes(targetStage) || targetStage.includes(tStg);
+  };
+
+  const sectionMatchesStaff = (staffSection: string | undefined, targetSection: string, staffStage?: string): boolean => {
     const tSec = (staffSection || '').trim();
-    if (!tSec) return true;
-    if (targetSection === 'بنين') return tSec === 'بنين' || tSec.includes('بنين');
-    if (targetSection === 'بنات') return tSec === 'بنات' || tSec.includes('بنات');
-    return tSec === targetSection;
+    const tStg = (staffStage || '').trim();
+    if (targetSection === 'بنين') {
+      if (tStg.includes('بنات')) return false;
+      if (!tSec) return true;
+      return tSec === 'بنين' || tSec.includes('بنين');
+    }
+    if (targetSection === 'بنات') {
+      if (tStg.includes('بنين')) return false;
+      if (!tSec) return true;
+      return tSec === 'بنات' || tSec.includes('بنات');
+    }
+    if (!tSec) return false;
+    return tSec === targetSection || tSec.includes(targetSection);
+  };
+
+  // مزامنة نصاب المعلم تلقائياً مع بطاقة بيانات الكادر التعليمي (التخزين المحلي + فايربيس)
+  const syncTeacherQuotaToStaff = (teacherName: string, newQuota: number, teacherId?: string) => {
+    const cleanName = (teacherName || '').trim();
+    if (!cleanName || !newQuota || newQuota <= 0) return;
+
+    saveSyncedTeacherQuotaLocal(cleanName, newQuota);
+
+    try {
+      const raw = localStorage.getItem('registered_teachers_fresh_v1');
+      if (raw) {
+        const list = JSON.parse(raw);
+        if (Array.isArray(list)) {
+          let changed = false;
+          const updatedLocal = list.map((t: TeacherRecord) => {
+            if (
+              (t.name || '').trim() === cleanName ||
+              (teacherId && (t.id === teacherId || t.jobNum === teacherId))
+            ) {
+              changed = true;
+              return { ...t, quota: String(newQuota) };
+            }
+            return t;
+          });
+          if (changed) {
+            localStorage.setItem('registered_teachers_fresh_v1', JSON.stringify(updatedLocal));
+          }
+        }
+      }
+    } catch {}
+
+    setRegisteredStaff(prev =>
+      prev.map(t =>
+        (t.name || '').trim() === cleanName || (teacherId && (t.id === teacherId || t.jobNum === teacherId))
+          ? { ...t, quota: String(newQuota) }
+          : t
+      )
+    );
+
+    const matched = registeredStaff.find(
+      t => (t.name || '').trim() === cleanName || (teacherId && (t.id === teacherId || t.jobNum === teacherId))
+    );
+    const firestoreId = matched?.id;
+    if (firestoreId && !firestoreId.startsWith('rel_') && !firestoreId.startsWith('comp_')) {
+      updateTeacherInFirestore(firestoreId, { quota: String(newQuota) }).catch((err) => {
+        console.warn('Could not sync teacher quota to Firestore:', err);
+      });
+    }
   };
 
   // مفتاح التخزين للعلاقات التدريسية لكل صف وقسم
@@ -1366,18 +1481,22 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     stg = selectedStage,
     grd = selectedGrade,
     sem = selectedSemester,
-    sec = selectedRelationSection
+    sec = selectedRelationSection,
+    spTrack = specialEdTrack
   ) => {
-    return `assignments_relations_${complexName}_${academicYear}_${sys}_${sec}_${stg}_${grd}_${sem}`.replace(/\s+/g, '_');
+    const sysSegment = isSpecialEdSystem(sys) ? `${sys}_${spTrack || 'اضطراب_طيف_التوحد'}` : sys;
+    return `assignments_relations_${complexName}_${academicYear}_${sysSegment}_${sec}_${stg}_${grd}_${sem}`.replace(/\s+/g, '_');
   };
 
-  // مفتاح التخزين الشامل لجميع صفوف المرحلة/النظام/القسم لحساب النصاب التراكمي للمعلم عبر الصفوف
+  // مفتاح التخزين الشامل لجميع صفوف المرحلة/المسار/القسم لحساب النصاب التراكمي للمعلم عبر الصفوف
   const getMasterRelationsStorageKey = (
     sys = studySystem,
     sem = selectedSemester,
-    sec = selectedRelationSection
+    sec = selectedRelationSection,
+    spTrack = specialEdTrack
   ) => {
-    return `assignments_relations_master_${complexName}_${academicYear}_${sys}_${sec}_${sem}`.replace(/\s+/g, '_');
+    const sysSegment = isSpecialEdSystem(sys) ? `${sys}_${spTrack || 'اضطراب_طيف_التوحد'}` : sys;
+    return `assignments_relations_master_${complexName}_${academicYear}_${sysSegment}_${sec}_${sem}`.replace(/\s+/g, '_');
   };
 
   // ==========================================
@@ -1385,7 +1504,10 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   // ==========================================
   const [dailyDays, setDailyDays] = useState<DayOption[]>(DEFAULT_DAYS);
   const [dailyRows, setDailyRows] = useState<GradePeriodRow[]>(() =>
-    getDefaultGradeRowsForStage(stageOptions[0] || 'ابتدائي', stageGradesMap)
+    getDefaultGradeRowsForStage(
+      stageOptions.includes('ابتدائي') ? 'ابتدائي' : (stageOptions[0] || 'ابتدائي'),
+      stageGradesMap
+    )
   );
 
   // مفتاح التخزين لعدد الحصص اليومية المرتبط بالقسم والمرحلة والصف
@@ -1426,9 +1548,9 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     specialEdTrack
   );
 
-  // التحقق مما إذا كان الإدخال في الفصل الأول للمرحلة الابتدائية أو المتوسطة (أو التربية الخاصة لكافة المراحل) ليتم حفظ التعديلات للفصل الثاني تلقائياً
+  // التحقق مما إذا كان الإدخال في الفصل الأول للتمهيدي أو الابتدائي أو المتوسطة (أو التربية الخاصة لكافة المراحل) ليتم حفظ التعديلات للفصل الثاني تلقائياً
   const isSyncToSecondSemester = 
-    ((selectedStage === 'ابتدائي' || selectedStage === 'متوسط') || isSpecialEdTrackVisible) && 
+    ((selectedStage === 'تمهيدي' || selectedStage === 'ابتدائي' || selectedStage === 'متوسط') || isSpecialEdTrackVisible) && 
     (selectedSemester === 'الفصل الدراسي الأول' || selectedSemester.includes('الأول'));
 
   const getSecondSemesterQuotaKey = () => {
@@ -1626,13 +1748,13 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     }
   };
 
-  // المزامنة التلقائية للعلاقات التدريسية (الخطوة 2) عند تغيير القسم أو نظام التعليم أو المرحلة أو الصف أو الفصل
+  // المزامنة التلقائية للعلاقات التدريسية (الخطوة 2) عند تغيير القسم أو المسار أو نوع الإعاقة أو المرحلة أو الصف أو الفصل
   useEffect(() => {
     if (currentStep === 2) {
       loadSubjectsForCurrentSelection(studySystem, selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, specialEdTrack);
-      const mKey = getMasterRelationsStorageKey(studySystem, selectedSemester, selectedRelationSection);
+      const mKey = getMasterRelationsStorageKey(studySystem, selectedSemester, selectedRelationSection, specialEdTrack);
       const needsRemoteLoad = loadedMasterKeyRef.current !== mKey;
-      loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, needsRemoteLoad, selectedRelationSection);
+      loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, needsRemoteLoad, selectedRelationSection, specialEdTrack);
     }
   }, [currentStep, selectedRelationSection, studySystem, selectedStage, selectedGrade, selectedSemester, secondaryTrack, specialEdTrack]);
 
@@ -1704,11 +1826,11 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     loadSubjectsForCurrentSelection(studySystem, selectedStage, selectedGrade, secondaryTrack, selectedSemester, false, specialEdTrack);
   };
 
-  // إعادة تعيين حقول البحث للقيم الافتراضية (الصف الأول الابتدائي افتراضياً)
+  // إعادة تعيين حقول البحث للقيم الافتراضية
   const handleResetSearch = () => {
-    const defSys = studySystemOptions[0] || 'أهلي';
+    const defSys = studySystemOptions[0] || 'مسار أهلي';
     const defSpTrk = specialEdTrackOptions[0] || 'اضطراب طيف التوحد';
-    const defStg = stageOptions[0] || 'ابتدائي';
+    const defStg = stageOptions.includes('ابتدائي') ? 'ابتدائي' : (stageOptions[0] || 'ابتدائي');
     const defGrades = stageGradesMap[defStg] || STAGE_GRADES_MAP[defStg] || [];
     const defGrd = defGrades[0] || 'الأول الابتدائي';
     const defTrk = secondaryTrackOptions[0] || 'مسار عام';
@@ -1716,6 +1838,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
     setStudySystem(defSys);
     setSpecialEdTrack(defSpTrk);
+    setSelectedRelationSection('بنين');
     setSelectedStage(defStg);
     setSelectedGrade(defGrd);
     setSecondaryTrack(defTrk);
@@ -1723,14 +1846,15 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     loadSubjectsForCurrentSelection(defSys, defStg, defGrd, defTrk, defSem, false, defSpTrk);
   };
 
-  // حفظ تعديل نصاب مادة (تعديل الاسم والحصص للأدمن)
+  // حفظ ملاحظات المادة (مع مزامنتها للفصل الثاني عند التفعيل)
   const handleSaveSubjectEdit = () => {
     if (!editingSubject) return;
     const finalName = editingSubject.name.trim() || 'مادة';
     const finalPeriods = Number(editingSubject.periods) || 0;
+    const finalNotes = (editingSubject.notes || '').trim();
     const oldName = editingSubject.name.trim();
     const updated = subjectsList.map(sub => 
-      sub.id === editingSubject.id ? { ...sub, name: finalName, periods: finalPeriods } : sub
+      sub.id === editingSubject.id ? { ...sub, name: finalName, periods: finalPeriods, notes: finalNotes } : sub
     );
     setSubjectsList(updated);
     try {
@@ -1738,7 +1862,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       saveSubjectQuotaToFirestore(currentQuotaStorageKey, updated);
     } catch {}
 
-    // في المرحلة الابتدائية أو المتوسطة: تزامن تعديل المادة أيضاً مع الفصل الدراسي الثاني إذا كان التعديل في الفصل الأول
+    // في التمهيدي والابتدائي والمتوسط والتربية الخاصة: مزامنة الملاحظات مع الفصل الدراسي الثاني
     if (isSyncToSecondSemester) {
       try {
         const sem2Key = getSecondSemesterQuotaKey();
@@ -1748,7 +1872,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           if (Array.isArray(sem2List)) {
             const updatedSem2 = sem2List.map(s => 
               (s.id === editingSubject.id || s.name.trim() === oldName)
-                ? { ...s, name: finalName, periods: finalPeriods }
+                ? { ...s, name: finalName, periods: finalPeriods, notes: finalNotes }
                 : s
             );
             localStorage.setItem(sem2Key, JSON.stringify(updatedSem2));
@@ -1756,12 +1880,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           }
         }
       } catch (err) {
-        console.warn('Error syncing edit to second semester:', err);
+        console.warn('Error syncing notes to second semester:', err);
       }
     }
 
     setEditingSubject(null);
-    setSuccessToast(`تم تحديث مادة (${finalName}) بنجاح`);
+    setSuccessToast(finalNotes ? `تم حفظ ملاحظة مادة (${finalName}) بنجاح` : `تم تحديث ملاحظات مادة (${finalName})`);
     setTimeout(() => setSuccessToast(null), 3000);
   };
 
@@ -1949,6 +2073,60 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     setDailyRows(getDefaultGradeRowsForStage(stg, stageGradesMap));
     setDailyDays(DEFAULT_DAYS);
   };
+
+  // جلب قيمة "خطة الوزارة" الخاصة بالصف والمرحلة المختارة من شاشة "عدد الحصص اليومية" تلقائياً
+  const extractPlanPeriodsForGrade = (rowsList: GradePeriodRow[], grd: string): number => {
+    if (!Array.isArray(rowsList) || rowsList.length === 0) return 33;
+    const cleanGrd = (grd || '').trim();
+    const matched =
+      rowsList.find(r => (r.gradeName || '').trim() === cleanGrd) ||
+      rowsList.find(r => cleanGrd && ((r.gradeName || '').includes(cleanGrd) || cleanGrd.includes((r.gradeName || '').trim())));
+    if (matched && matched.planPeriods !== undefined && matched.planPeriods !== null) {
+      return Number(matched.planPeriods) || 0;
+    }
+    return Number(rowsList[0]?.planPeriods) || 33;
+  };
+
+  const [ministryPlanPeriods, setMinistryPlanPeriods] = useState<number>(() =>
+    extractPlanPeriodsForGrade(getDefaultGradeRowsForStage(selectedStage, stageGradesMap), selectedGrade)
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (selectedDailyStage === selectedStage && dailyRows.length > 0) {
+      setMinistryPlanPeriods(extractPlanPeriodsForGrade(dailyRows, selectedGrade));
+      return;
+    }
+
+    const dKey = getDailyStageStorageKey(selectedStage);
+    try {
+      const saved = localStorage.getItem(dKey);
+      if (saved) {
+        const parsed: GradePeriodRow[] = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setMinistryPlanPeriods(extractPlanPeriodsForGrade(parsed, selectedGrade));
+          return;
+        }
+      }
+    } catch {}
+
+    setMinistryPlanPeriods(
+      extractPlanPeriodsForGrade(getDefaultGradeRowsForStage(selectedStage, stageGradesMap), selectedGrade)
+    );
+
+    getDailyPeriodsFromFirestore(complexName, academicYear, selectedStage)
+      .then((remote) => {
+        if (!cancelled && remote && Array.isArray(remote.rows) && remote.rows.length > 0) {
+          setMinistryPlanPeriods(extractPlanPeriodsForGrade(remote.rows, selectedGrade));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedStage, selectedGrade, selectedDailyStage, dailyRows, activeSubTab, complexName, academicYear, stageGradesMap]);
 
   const handleDailyStageChange = (newStg: string) => {
     setSelectedDailyStage(newStg);
@@ -2142,7 +2320,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     return getDefaultSubjectsForSelection(sys, stg, grd, trk, sem, spTrack);
   };
 
-  // دمج معلمي المرحلة والقسم المحدد + المعلمين المكملين مع بياناتهم المحفوظة للصف المحدد
+  // دمج معلمي المرحلة والقسم والمسار المحدد + المعلمين المكملين مع بياناتهم المحفوظة للصف المحدد
   const buildMergedGradeRelations = (
     stg: string,
     grd: string,
@@ -2150,23 +2328,26 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     staffList: TeacherRecord[],
     quotas: Record<string, number>,
     stageComplementaryList: TeacherSubjectRelation[] = [],
-    sec = selectedRelationSection
+    sec = selectedRelationSection,
+    sys = studySystem
   ): TeacherSubjectRelation[] => {
     const stageStaff = staffList.filter(t => {
-      const secMatches = sectionMatchesStaff(t.section, sec);
-      const tStg = (t.stage || '').trim();
-      const stgMatches = !tStg || tStg === stg || tStg.includes(stg) || stg.includes(tStg);
-      return secMatches && stgMatches;
+      const secMatches = sectionMatchesStaff(t.section, sec, t.stage);
+      const stgMatches = stageMatchesStaff(t.stage, stg);
+      const trkMatches = teacherMatchesTrack(t, sys);
+      return secMatches && stgMatches && trkMatches;
     });
 
     const validStageStaffNames = new Set(stageStaff.map(t => t.name.trim()));
     const validAllSectionStaffNames = new Set(
-      staffList.filter(t => sectionMatchesStaff(t.section, sec)).map(t => t.name.trim())
+      staffList
+        .filter(t => sectionMatchesStaff(t.section, sec, t.stage) && teacherMatchesTrack(t, sys))
+        .map(t => t.name.trim())
     );
 
     const existingMap = new Map<string, TeacherSubjectRelation>();
     existingList.forEach(item => {
-      if (validAllSectionStaffNames.size === 0 || validAllSectionStaffNames.has(item.teacherName.trim())) {
+      if (validAllSectionStaffNames.has(item.teacherName.trim())) {
         existingMap.set(item.teacherName.trim(), item);
       }
     });
@@ -2201,11 +2382,11 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       }
     });
 
-    // إضافة المعلمين المكملين المحفوظين في هذا الصف أو المضافين في هذه المرحلة (بنفس القسم) ليتمكنوا من استكمال نصابهم عبر صفوف المرحلة
+    // إضافة المعلمين المكملين المحفوظين في هذا الصف أو المضافين في هذه المرحلة (بنفس القسم والمسار)
     const addedCompNames = new Set<string>();
     existingMap.forEach(item => {
       const tName = item.teacherName.trim();
-      if (item.isComplementary && (validAllSectionStaffNames.size === 0 || validAllSectionStaffNames.has(tName)) && !validStageStaffNames.has(tName)) {
+      if (item.isComplementary && validAllSectionStaffNames.has(tName) && !validStageStaffNames.has(tName)) {
         mergedList.push({
           ...item,
           stage: stg,
@@ -2221,7 +2402,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       if (
         !addedCompNames.has(tName) &&
         !mergedList.some(m => m.teacherName.trim() === tName) &&
-        (validAllSectionStaffNames.size === 0 || validAllSectionStaffNames.has(tName))
+        validAllSectionStaffNames.has(tName)
       ) {
         mergedList.push({
           ...comp,
@@ -2245,10 +2426,11 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     sys = studySystem,
     sem = selectedSemester,
     currentGradeKey?: string,
-    sec = selectedRelationSection
+    sec = selectedRelationSection,
+    spTrack = specialEdTrack
   ) => {
     try {
-      const masterKey = getMasterRelationsStorageKey(sys, sem, sec);
+      const masterKey = getMasterRelationsStorageKey(sys, sem, sec, spTrack);
       const records = Object.entries(nextAllMap).map(([gradeKey, relations]) => {
         const [stage, grade] = gradeKey.split('__');
         return { gradeKey, stage, grade, relations };
@@ -2256,7 +2438,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       localStorage.setItem(masterKey, JSON.stringify({ records, quotas: nextQuotasMap }));
       if (currentGradeKey && nextAllMap[currentGradeKey]) {
         const [stg, grd] = currentGradeKey.split('__');
-        const gKey = getRelationsStorageKey(sys, stg, grd, sem, sec);
+        const gKey = getRelationsStorageKey(sys, stg, grd, sem, sec, spTrack);
         localStorage.setItem(gKey, JSON.stringify(nextAllMap[currentGradeKey]));
       }
     } catch {}
@@ -2269,9 +2451,10 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     sem = selectedSemester,
     silent = true,
     fetchRemote = false,
-    sec = selectedRelationSection
+    sec = selectedRelationSection,
+    spTrack = specialEdTrack
   ) => {
-    const masterKey = getMasterRelationsStorageKey(sys, sem, sec);
+    const masterKey = getMasterRelationsStorageKey(sys, sem, sec, spTrack);
     const targetGradeKey = makeGradeKey(stg, grd);
 
     let allStaff = registeredStaff;
@@ -2333,7 +2516,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           const gKeyStr = makeGradeKey(stageItem, gradeItem);
           if (!nextAllMap[gKeyStr]) {
             try {
-              const singleKey = getRelationsStorageKey(sys, stageItem, gradeItem, sem, sec);
+              const singleKey = getRelationsStorageKey(sys, stageItem, gradeItem, sem, sec, spTrack);
               const singleSaved = localStorage.getItem(singleKey);
               if (singleSaved) {
                 const parsedSingle = JSON.parse(singleSaved);
@@ -2377,7 +2560,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       allStaff,
       nextQuotas,
       stageComplementaryList,
-      sec
+      sec,
+      sys
     );
 
     nextAllMap[targetGradeKey] = mergedCurrent;
@@ -2547,7 +2731,6 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     if (!targetTeacher) return;
     const tName = targetTeacher.teacherName.trim();
     const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
-    const currentAssigned = getTeacherAssignedPeriods(targetTeacher);
 
     const nextQuotas = {
       ...teacherQuotasMap,
@@ -2566,7 +2749,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     setTeacherQuotasMap(nextQuotas);
     setAllGradeRelations(nextAllMap);
     setTeacherRelations(nextAllMap[currentGradeKey] || []);
-    persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection);
+    persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
+    syncTeacherQuotaToStaff(tName, newQuota, targetTeacher.teacherId);
   };
 
   const handleToggleSubject = (relationId: string, subject: SubjectQuotaItem) => {
@@ -2598,7 +2782,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
     setTeacherRelations(updatedCurrentList);
     setAllGradeRelations(nextAllMap);
-    persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection);
+    persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
   };
 
   const handleAddTeacher = () => {
@@ -2630,7 +2814,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       setTeacherQuotasMap(nextQuotas);
       setAllGradeRelations(nextAllMap);
       setTeacherRelations(updated);
-      persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection);
+      persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
+      syncTeacherQuotaToStaff(tName, quotaVal, selectedStaffTeacherId || undefined);
     } else {
       const newRow: GradePeriodRow = {
         id: `row_${Date.now()}`,
@@ -2705,7 +2890,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     setTeacherQuotasMap(nextQuotas);
     setAllGradeRelations(nextAllMap);
     setTeacherRelations(updated);
-    persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection);
+    persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
+    syncTeacherQuotaToStaff(tName, quotaVal, found.id || found.jobNum);
 
     setSelectedComplementaryTeacherId('');
     setShowComplementaryModal(false);
@@ -2733,7 +2919,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
       setAllGradeRelations(nextAllMap);
       setTeacherRelations(nextAllMap[currentGradeKey] || []);
-      persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection);
+      persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
       setSuccessToast(`تمت إزالة المعلم (${teacherName})`);
       setTimeout(() => setSuccessToast(null), 3000);
     }
@@ -2742,10 +2928,10 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const handleResetTeacherRelations = () => {
     const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
     const stageStaff = registeredStaff.filter(t => {
-      const secMatches = sectionMatchesStaff(t.section, selectedRelationSection);
-      const tStg = (t.stage || '').trim();
-      const stgMatches = !tStg || tStg === selectedStage || tStg.includes(selectedStage) || selectedStage.includes(tStg);
-      return secMatches && stgMatches;
+      const secMatches = sectionMatchesStaff(t.section, selectedRelationSection, t.stage);
+      const stgMatches = stageMatchesStaff(t.stage, selectedStage);
+      const trkMatches = teacherMatchesTrack(t, studySystem);
+      return secMatches && stgMatches && trkMatches;
     });
 
     const defaults: TeacherSubjectRelation[] = stageStaff.map((t, idx) => {
@@ -2766,7 +2952,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     const nextAllMap = { ...allGradeRelations, [currentGradeKey]: defaults };
     setAllGradeRelations(nextAllMap);
     setTeacherRelations(defaults);
-    persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection);
+    persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
     setSuccessToast(`تمت استعادة معلّمي قسم (${selectedRelationSection}) لصف (${selectedGrade}) دون إسناد مواد`);
     setTimeout(() => setSuccessToast(null), 3000);
   };
@@ -2782,19 +2968,26 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
     const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
     const nextAllMap = { ...allGradeRelations, [currentGradeKey]: teacherRelations };
-    const masterKey = getMasterRelationsStorageKey(studySystem, selectedSemester, selectedRelationSection);
-    const singleKey = getRelationsStorageKey(studySystem, selectedStage, selectedGrade, selectedSemester, selectedRelationSection);
+    const masterKey = getMasterRelationsStorageKey(studySystem, selectedSemester, selectedRelationSection, specialEdTrack);
+    const singleKey = getRelationsStorageKey(studySystem, selectedStage, selectedGrade, selectedSemester, selectedRelationSection, specialEdTrack);
 
     const records = Object.entries(nextAllMap).map(([gradeKey, relations]) => {
       const [stage, grade] = gradeKey.split('__');
       return { gradeKey, stage, grade, relations };
     });
 
+    // مزامنة نصاب كافة المعلمين الظاهرين تلقائياً مع بطاقة بيانات الكادر التعليمي
+    teacherRelations.forEach(rel => {
+      if (rel.teacherName && rel.targetQuota) {
+        syncTeacherQuotaToStaff(rel.teacherName, rel.targetQuota, rel.teacherId);
+      }
+    });
+
     try {
-      persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection);
+      persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
       await saveDailyTeacherRowsToFirestore(masterKey, records);
       await saveDailyTeacherRowsToFirestore(singleKey, teacherRelations);
-      setSuccessToast(`تم حفظ العلاقات التدريسية لقسم (${selectedRelationSection}) بنجاح!`);
+      setSuccessToast(`تم حفظ العلاقات التدريسية لقسم (${selectedRelationSection}) ومزامنة أنصبة المعلمين بنجاح!`);
       setTimeout(() => setSuccessToast(null), 3500);
     } catch (e) {
       console.warn('Firestore error, saved locally:', e);
@@ -2824,16 +3017,11 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
   const modalContent = (
     <div 
-      className="fixed inset-0 z-[9999] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3 md:p-4 overscroll-contain" 
+      className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
       dir="rtl"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !showAddTeacherModal && !showComplementaryModal && !showRelationErrorsModal && !editingSubject && !showAddSubjectModal) {
-          onBack();
-        }
-      }}
     >
-      {/* بطاقة النافذة المنبثقة الرئيسية */}
-      <div className="relative w-full max-w-5xl lg:max-w-6xl h-auto max-h-[97vh] bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col justify-between my-auto animate-in fade-in zoom-in-95 duration-150 overscroll-contain">
+      {/* بطاقة النافذة الرئيسية - ملء الشاشة بالكامل */}
+      <div className="relative w-full h-full bg-white overflow-hidden flex flex-col justify-between animate-in fade-in duration-150 overscroll-contain">
         
         {/* 1. شريط العنوان العلوي */}
         <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2 shadow-xs flex items-center justify-between shrink-0">
@@ -2999,12 +3187,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                   </span>
                 </div>
 
-                {/* شبكة حقول البحث المتكيفة مع اختيارات المسار والمرحلة والصف والفصل مدعومة بإدارة الخيارات للأدمن */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+                {/* شبكة حقول البحث المتكيفة مع اختيارات المسار والقسم والمرحلة والصف والفصل مدعومة بإدارة الخيارات للأدمن */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
                   
-                  {/* 1. نظام التعليم (نفس اختيارات المسار: أهلي، دولي، دبلومة أمريكية، تربية خاصة...) */}
+                  {/* 1. المسار (مسار أهلي، مسار دولي، دبلومة أمريكية، تربية خاصة...) */}
                   <ManagedSelectField
-                    label="نظام التعليم"
+                    label="المسار"
                     required
                     value={studySystem}
                     onChange={(val) => {
@@ -3012,16 +3200,16 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       loadSubjectsForCurrentSelection(val, selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, specialEdTrack);
                     }}
                     options={studySystemOptions}
-                    onManageOptions={() => openOptionManager('studySystem', 'نظام التعليم', studySystemOptions, 'blue')}
+                    onManageOptions={() => openOptionManager('studySystem', 'المسار', studySystemOptions, 'blue')}
                     isAdmin={isAdmin}
                     accentColor="blue"
                   />
 
-                  {/* 1.5 المسار (يظهر فور اختيار تربية خاصة بنظام التعليم) */}
+                  {/* 1.5 نوع الإعاقة (يظهر فور اختيار تربية خاصة في المسار) */}
                   {isSpecialEdTrackVisible && (
                     <div className="animate-in fade-in zoom-in-95 duration-150">
                       <ManagedSelectField
-                        label="المسار"
+                        label="نوع الإعاقة"
                         required
                         value={specialEdTrack}
                         onChange={(val) => {
@@ -3029,14 +3217,26 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                           loadSubjectsForCurrentSelection(studySystem, selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, val);
                         }}
                         options={specialEdTrackOptions}
-                        onManageOptions={() => openOptionManager('specialEdTrack', 'مسار التربية الخاصة', specialEdTrackOptions, 'teal')}
+                        onManageOptions={() => openOptionManager('specialEdTrack', 'نوع الإعاقة', specialEdTrackOptions, 'teal')}
                         isAdmin={isAdmin}
                         accentColor="teal"
                       />
                     </div>
                   )}
 
-                  {/* 2. المرحلة (ابتدائي، متوسط، ثانوي) */}
+                  {/* 2. القسم (مكانه بين المسار والمرحلة) */}
+                  <ManagedSelectField
+                    label="القسم"
+                    required
+                    value={selectedRelationSection}
+                    onChange={(val) => setSelectedRelationSection(val)}
+                    options={sectionOptions}
+                    onManageOptions={() => openOptionManager('relationSection', 'القسم', sectionOptions, 'indigo')}
+                    isAdmin={isAdmin}
+                    accentColor="indigo"
+                  />
+
+                  {/* 3. المرحلة (تمهيدي، ابتدائي، متوسط، ثانوي) */}
                   <ManagedSelectField
                     label="المرحلة"
                     required
@@ -3048,7 +3248,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     accentColor="emerald"
                   />
 
-                  {/* 3. الصف (مرتبط بالمرحلة المختارة فقط) */}
+                  {/* 4. الصف (مرتبط بالمرحلة المختارة فقط) */}
                   <ManagedSelectField
                     label={`الصف (${selectedStage})`}
                     required
@@ -3060,11 +3260,11 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     accentColor="indigo"
                   />
 
-                  {/* 4. المسار (يظهر فقط عند اختيار ثاني ثانوي أو ثالث ثانوي في المسارات العادية) */}
+                  {/* 5. المسار الثانوي (يظهر فقط عند اختيار ثاني ثانوي أو ثالث ثانوي في المسارات العادية) */}
                   {isSecondaryTrackVisible && (
                     <div className="animate-in fade-in zoom-in-95 duration-150">
                       <ManagedSelectField
-                        label="المسار"
+                        label="المسار الثانوي"
                         required
                         value={secondaryTrack}
                         onChange={(val) => {
@@ -3079,7 +3279,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     </div>
                   )}
 
-                  {/* 5. الفصل الدراسي (الفصل الدراسي الأول أو الثاني) */}
+                  {/* 6. الفصل الدراسي (الفصل الدراسي الأول أو الثاني) */}
                   <ManagedSelectField
                     label="الفصل الدراسي"
                     required
@@ -3131,16 +3331,20 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                 
                 {/* شريط حالة المواد الحالية */}
                 <div className="bg-slate-50/90 border-b border-slate-200 px-4 py-2.5 flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center gap-2 text-xs font-black text-slate-800">
+                  <div className="flex items-center gap-2 text-xs font-black text-slate-800 flex-wrap">
                     <BookOpen size={15} className="text-purple-600" />
                     <span>مواد ({selectedGrade} - {selectedStage})</span>
                     <span className="text-slate-400">•</span>
                     <span className="text-slate-600 font-bold">{studySystem}</span>
+                    <span className="text-slate-400">•</span>
+                    <span className="text-indigo-700 font-bold bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200">
+                      القسم: {selectedRelationSection}
+                    </span>
                     {isSpecialEdTrackVisible && (
                       <>
                         <span className="text-slate-400">•</span>
                         <span className="text-teal-700 font-bold bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200">
-                          مسار: {specialEdTrack}
+                          نوع الإعاقة: {specialEdTrack}
                         </span>
                       </>
                     )}
@@ -3156,8 +3360,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     )}
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-black text-slate-700 ml-2">
+                    <span className="text-xs font-black text-slate-700 ml-1">
                       مجموع الحصص: <span className="text-purple-700 font-black text-sm">{totalSubjectPeriods}</span> حصة
+                    </span>
+                    <span className="text-slate-300">|</span>
+                    <span className="text-xs font-black text-blue-800 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-lg ml-2">
+                      خطة الوزارة: <span className="font-black text-sm">{ministryPlanPeriods}</span> حصة
                     </span>
                     <button
                       type="button"
@@ -3176,24 +3384,27 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-right border-collapse min-w-[700px]">
+                  <table className="w-full text-right border-collapse min-w-[750px]">
                     
                     {/* رأس الجدول */}
                     <thead>
                       <tr className="border-b border-slate-200 text-slate-700 text-xs sm:text-sm font-black bg-slate-50 select-none">
-                        <th className="py-3 px-5 text-right w-1/2">
+                        <th className="py-3 px-5 text-right w-[42%]">
                           <span className="flex items-center gap-1.5">
                             <span>المادة</span>
                             <span className="text-[10px] text-blue-600 font-bold bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">تعديل مباشر</span>
                           </span>
                         </th>
-                        <th className="py-3 px-4 text-center w-1/4">
+                        <th className="py-3 px-4 text-center w-[22%]">
                           <span className="flex items-center justify-center gap-1.5">
                             <span>عدد الحصص</span>
                             <span className="text-[10px] text-purple-600 font-bold bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200">(+ / -)</span>
                           </span>
                         </th>
-                        <th className="py-3 px-5 text-center w-1/4">
+                        <th className="py-3 px-4 text-center w-[16%] border-x border-slate-200/80 bg-blue-50/50 text-blue-900">
+                          خطة الوزارة
+                        </th>
+                        <th className="py-3 px-5 text-center w-[20%]">
                           خيارات
                         </th>
                       </tr>
@@ -3203,7 +3414,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     <tbody className="divide-y divide-slate-100 text-slate-800 text-xs sm:text-sm">
                       {subjectsList.length === 0 ? (
                         <tr>
-                          <td colSpan={3} className="py-12 text-center">
+                          <td colSpan={4} className="py-12 text-center">
                             <div className="flex flex-col items-center justify-center gap-2 text-slate-400">
                               <BookOpen size={36} className="text-slate-300 stroke-[1.5]" />
                               <p className="font-bold text-slate-700 text-sm">
@@ -3228,10 +3439,10 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                           </td>
                         </tr>
                       ) : (
-                        subjectsList.map((item) => (
+                        subjectsList.map((item, idx) => (
                           <tr key={item.id} className="hover:bg-slate-50/80 transition-colors group">
                             
-                            {/* اسم المادة: إمكانية التعديل المباشر بالجدول */}
+                            {/* اسم المادة: إمكانية التعديل المباشر بالجدول + عرض الملاحظة إن وجدت */}
                             <td className="py-2 px-3 sm:px-5">
                               <div className="relative flex items-center group/name">
                                 <input
@@ -3244,6 +3455,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                 />
                                 <Edit3 size={13} className="text-slate-400 opacity-0 group-hover/name:opacity-60 pointer-events-none absolute left-3 shrink-0" />
                               </div>
+                              {item.notes && item.notes.trim() && (
+                                <div className="mt-1 px-3 flex items-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50/80 border border-amber-200/80 rounded-lg py-0.5 w-fit max-w-full">
+                                  <MessageSquare size={11} className="text-amber-600 shrink-0" />
+                                  <span className="truncate">{item.notes}</span>
+                                </div>
+                              )}
                             </td>
 
                             {/* عدد الحصص: زيادة وإنقاص وإدخال مباشر وسهل دون الحاجة لفتح نافذة */}
@@ -3278,17 +3495,38 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                               </div>
                             </td>
 
-                            {/* خيارات: رابط تعديل وحذف */}
+                            {/* خطة الوزارة (مرتبطة تلقائياً بالعدد المسجل في عدد الحصص اليومية) */}
+                            {idx === 0 && (
+                              <td
+                                rowSpan={subjectsList.length}
+                                className="py-3 px-3 text-center align-middle border-x border-slate-200/80 bg-blue-50/35"
+                              >
+                                <div className="flex flex-col items-center justify-center gap-1.5">
+                                  <span className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-xl bg-blue-100 text-blue-900 border border-blue-300 font-black text-base shadow-2xs">
+                                    {ministryPlanPeriods} حصة
+                                  </span>
+                                  <span className="text-[10px] font-bold text-slate-500">
+                                    من عدد الحصص اليومية
+                                  </span>
+                                </div>
+                              </td>
+                            )}
+
+                            {/* خيارات: زر ملاحظات وحذف */}
                             <td className="py-2 px-3 sm:px-5 text-center">
                               <div className="flex items-center justify-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => setEditingSubject(item)}
-                                  className="text-xs font-bold text-slate-600 hover:text-blue-700 hover:bg-blue-50 px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1 border border-transparent hover:border-blue-200"
-                                  title="فتح نافذة التعديل"
+                                  onClick={() => setEditingSubject({ ...item, notes: item.notes || '' })}
+                                  className={`text-xs font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1 border ${
+                                    item.notes && item.notes.trim()
+                                      ? 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-300'
+                                      : 'text-slate-600 hover:text-blue-700 hover:bg-blue-50 border-transparent hover:border-blue-200'
+                                  }`}
+                                  title={item.notes && item.notes.trim() ? `عرض أو تعديل الملاحظة: ${item.notes}` : 'إضافة ملاحظة لهذه المادة'}
                                 >
-                                  <Edit3 size={12} />
-                                  <span>تعديل</span>
+                                  <MessageSquare size={12} />
+                                  <span>ملاحظات</span>
                                 </button>
                                 <button
                                   type="button"
@@ -3306,7 +3544,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       )}
                     </tbody>
 
-                    {/* تذييل الجدول بإجمالي الحصص */}
+                    {/* تذييل الجدول بإجمالي الحصص وخطة الوزارة */}
                     <tfoot>
                       <tr className="bg-slate-50/90 border-t-2 border-slate-200 text-xs sm:text-sm font-black text-slate-900">
                         <td className="py-3 px-5">
@@ -3314,15 +3552,22 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                         </td>
                         <td className="py-3 px-4 text-center">
                           <span className={`inline-block px-3 py-1 rounded-lg text-sm ${
-                            totalSubjectPeriods >= 30 && totalSubjectPeriods <= 35
+                            totalSubjectPeriods === ministryPlanPeriods
                               ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' 
                               : 'bg-amber-100 text-amber-900 border border-amber-300'
                           }`}>
                             {totalSubjectPeriods} حصة
                           </span>
                         </td>
-                        <td className="py-3 px-5 text-center text-slate-400 font-bold text-xs">
-                          {totalSubjectPeriods === 33 ? 'مطابق للخطة (33)' : `الإجمالي: ${totalSubjectPeriods} حصة`}
+                        <td className="py-3 px-4 text-center border-x border-slate-200/80 bg-blue-50/50">
+                          <span className="inline-block px-3 py-1 rounded-lg text-sm bg-blue-100 text-blue-900 border border-blue-300">
+                            {ministryPlanPeriods} حصة
+                          </span>
+                        </td>
+                        <td className="py-3 px-5 text-center text-slate-500 font-bold text-xs">
+                          {totalSubjectPeriods === ministryPlanPeriods
+                            ? `مطابق لخطة الوزارة (${ministryPlanPeriods})`
+                            : `الفرق عن الخطة: ${totalSubjectPeriods - ministryPlanPeriods > 0 ? '+' : ''}${totalSubjectPeriods - ministryPlanPeriods} حصة`}
                         </td>
                       </tr>
                     </tfoot>
@@ -3395,7 +3640,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                         ))}
 
                         <th className="py-2.5 px-2.5 text-center font-black">مجموع الحصص</th>
-                        <th className="py-2.5 px-2.5 text-center font-black">نصاب المعلم</th>
+                        <th className="py-2.5 px-2.5 text-center font-black">خطة الوزارة</th>
                         <th className="py-2.5 px-2 text-center w-10"></th>
                       </tr>
                     </thead>
@@ -3494,25 +3739,25 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           )}
 
           {/* ======================================================== */}
-          {/* الخطوة 2: "العلاقات التدريسية" (نظام التعليم، المرحلة، الصف، وتحديد المواد للمعلمين) */}
+          {/* الخطوة 2: "العلاقات التدريسية" (القسم، المسار، المرحلة، الصف، وتحديد المواد للمعلمين) */}
           {/* ======================================================== */}
           {currentStep === 2 && (
             <div className="space-y-2 animate-in fade-in duration-150">
               
-              {/* قسم تحديد خيارات: القسم ونظام التعليم والمرحلة والصف والفصل */}
+              {/* قسم تحديد خيارات: القسم والمسار والمرحلة والصف والفصل */}
               <div className="bg-white rounded-2xl border border-slate-200 p-2.5 sm:p-3 shadow-xs space-y-2">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 flex-wrap gap-2">
                   <div className="flex items-center gap-1.5 text-slate-900 font-black text-xs sm:text-sm">
                     <Filter size={15} className="text-blue-600" />
-                    <span>تحديد القسم ونظام التعليم والمرحلة والصف لتوزيع العلاقات التدريسية</span>
+                    <span>تحديد القسم والمسار والمرحلة والصف لتوزيع العلاقات التدريسية</span>
                   </div>
                   <span className="text-[11px] font-bold text-slate-700 bg-slate-100 px-2.5 py-0.5 rounded-lg border border-slate-200">
-                    {selectedRelationSection} • {studySystem} • {selectedStage} • {selectedGrade} • {selectedSemester}
+                    {selectedRelationSection} • {studySystem}{isSpecialEdTrackVisible ? ` (${specialEdTrack})` : ''} • {selectedStage} • {selectedGrade} • {selectedSemester}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                  {/* 0. القسم (بنين / بنات) */}
+                  {/* 0. القسم */}
                   <ManagedSelectField
                     label="القسم"
                     icon={<Users size={13} className="text-indigo-600" />}
@@ -3520,7 +3765,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     value={selectedRelationSection}
                     onChange={(val) => {
                       setSelectedRelationSection(val);
-                      loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, val);
+                      loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, val, specialEdTrack);
                     }}
                     options={sectionOptions}
                     onManageOptions={() => openOptionManager('relationSection', 'خيارات القسم', sectionOptions, 'indigo')}
@@ -3528,18 +3773,18 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     accentColor="indigo"
                   />
 
-                  {/* 1. نظام التعليم */}
+                  {/* 1. المسار */}
                   <ManagedSelectField
-                    label="نظام التعليم"
+                    label="المسار"
                     required
                     value={studySystem}
                     onChange={(val) => {
                       setStudySystem(val);
                       loadSubjectsForCurrentSelection(val, selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, specialEdTrack);
-                      loadTeacherRelations(val, selectedStage, selectedGrade, selectedSemester, true, true, selectedRelationSection);
+                      loadTeacherRelations(val, selectedStage, selectedGrade, selectedSemester, true, true, selectedRelationSection, specialEdTrack);
                     }}
                     options={studySystemOptions}
-                    onManageOptions={() => openOptionManager('studySystem', 'خيارات نظام التعليم', studySystemOptions, 'blue')}
+                    onManageOptions={() => openOptionManager('studySystem', 'خيارات المسار', studySystemOptions, 'blue')}
                     isAdmin={isAdmin}
                     accentColor="blue"
                   />
@@ -3576,7 +3821,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     onChange={(val) => {
                       setSelectedSemester(val);
                       loadSubjectsForCurrentSelection(studySystem, selectedStage, selectedGrade, secondaryTrack, val, true, specialEdTrack);
-                      loadTeacherRelations(studySystem, selectedStage, selectedGrade, val, true, true, selectedRelationSection);
+                      loadTeacherRelations(studySystem, selectedStage, selectedGrade, val, true, true, selectedRelationSection, specialEdTrack);
                     }}
                     options={semesterOptions}
                     onManageOptions={() => openOptionManager('semester', 'خيارات الفصول الدراسية', semesterOptions, 'amber')}
@@ -3608,15 +3853,16 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     {isSpecialEdTrackVisible && (
                       <div className="w-64">
                         <ManagedSelectField
-                          label="مسار التربية الخاصة"
+                          label="نوع الإعاقة"
                           required
                           value={specialEdTrack}
                           onChange={(val) => {
                             setSpecialEdTrack(val);
                             loadSubjectsForCurrentSelection(studySystem, selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, val);
+                            loadTeacherRelations(studySystem, selectedStage, selectedGrade, selectedSemester, true, true, selectedRelationSection, val);
                           }}
                           options={specialEdTrackOptions}
-                          onManageOptions={() => openOptionManager('specialEdTrack', 'مسارات التربية الخاصة', specialEdTrackOptions, 'teal')}
+                          onManageOptions={() => openOptionManager('specialEdTrack', 'نوع الإعاقة', specialEdTrackOptions, 'teal')}
                           isAdmin={isAdmin}
                           accentColor="teal"
                         />
@@ -3680,7 +3926,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     }
                     requestAnimationFrame(() => { isSyncingScrollRef.current = false; });
                   }}
-                  className="overflow-x-scroll overflow-y-auto min-h-[290px] max-h-[58vh] [&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar]:w-2.5 [&::-webkit-scrollbar-track]:bg-slate-200 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 hover:[&::-webkit-scrollbar-thumb]:bg-slate-500 [&::-webkit-scrollbar-thumb]:rounded-full"
+                  className="overflow-x-scroll overflow-y-auto min-h-[300px] max-h-[64vh] [&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar]:w-2.5 [&::-webkit-scrollbar-track]:bg-slate-200 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 hover:[&::-webkit-scrollbar-thumb]:bg-slate-500 [&::-webkit-scrollbar-thumb]:rounded-full"
                 >
                   <table ref={relationsTableRef} className="w-full text-right border-collapse min-w-[850px]">
                     <thead className="sticky top-0 z-20 bg-slate-50 shadow-2xs">
@@ -3713,10 +3959,14 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                               </div>
                               <div>
                                 <p className="font-black text-sm text-slate-800">
-                                  لا يوجد معلمون مسجلون حالياً لقسم ({selectedRelationSection}) في مرحلة ({selectedStage}) بـ «بطاقة بيانات الكادر التعليمي»
+                                  {isSpecialEdTrackVisible
+                                    ? `لا يوجد معلمون مرتبطون بـ (تربية خاصة) مسجلون حالياً لقسم (${selectedRelationSection}) في مرحلة (${selectedStage}) بـ «بطاقة بيانات الكادر التعليمي»`
+                                    : `لا يوجد معلمون مسجلون حالياً لقسم (${selectedRelationSection}) في مرحلة (${selectedStage}) بـ «بطاقة بيانات الكادر التعليمي»`}
                                 </p>
                                 <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                                  يمكنك إضافة معلم مكمل من المراحل الأخرى أو تسجيل المعلمين في بطاقة بيانات الكادر التعليمي.
+                                  {isSpecialEdTrackVisible
+                                    ? 'عند اختيار مسار التربية الخاصة، يظهر فقط المعلمون المسجلون بمسار «تربية خاصة» في بطاقة بيانات الكادر التعليمي.'
+                                    : 'يمكنك إضافة معلم مكمل من المراحل الأخرى أو تسجيل المعلمين في بطاقة بيانات الكادر التعليمي.'}
                                 </p>
                               </div>
                               <button
@@ -3819,7 +4069,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                 )}
                               </td>
 
-                              {/* 4. أعمدة المواد: مربع تحديد تحت كل مادة (كل تحديد يعد حصة واحدة من نصاب المعلم) */}
+                              {/* 4. أعمدة المواد: مربع تحديد تحت كل مادة (عند تحديد مادة بعلامة صح باللون الأزرق يتلون باقي العمود بالأصفر فقط بدون علامة صح) */}
                               {subjectsList.map((subject) => {
                                 const isChecked = isSubjectAssignedToTeacher(rel, subject);
                                 const isDuplicated =
@@ -3827,9 +4077,15 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                   (relationValidation.currentGradeDuplicateSubjectIds.has(subject.id) ||
                                     relationValidation.currentGradeDuplicateSubjectIds.has(subject.name));
                                 const otherOwner = teacherRelations.find(r => r.id !== rel.id && isSubjectAssignedToTeacher(r, subject));
+                                const isOtherColumnYellow = !isChecked && Boolean(otherOwner);
 
                                 return (
-                                  <td key={subject.id} className="py-1.5 px-2 text-center border-r border-slate-100">
+                                  <td
+                                    key={subject.id}
+                                    className={`py-1.5 px-2 text-center border-r border-slate-100 transition-colors ${
+                                      isOtherColumnYellow ? 'bg-yellow-200/90' : ''
+                                    }`}
+                                  >
                                     <button
                                       type="button"
                                       onClick={() => handleToggleSubject(rel.id, subject)}
@@ -3838,8 +4094,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                           ? 'bg-red-600 border-red-700 text-white shadow-sm ring-2 ring-red-300 animate-pulse'
                                           : isChecked
                                           ? 'bg-blue-600 border-blue-600 text-white shadow-xs hover:bg-blue-700 scale-105'
-                                          : otherOwner
-                                          ? 'bg-amber-50 border-amber-300 text-amber-600 hover:border-red-400'
+                                          : isOtherColumnYellow
+                                          ? 'bg-yellow-300 border-yellow-400 hover:bg-yellow-400'
                                           : 'bg-white border-slate-300 text-transparent hover:border-blue-400 hover:bg-blue-50/40'
                                       }`}
                                       title={
@@ -3852,7 +4108,9 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                           : `تحديد مادة (${subject.name}) للمعلم ${rel.teacherName} (تعد حصة واحدة من أصل ${rel.targetQuota})`
                                       }
                                     >
-                                      <Check size={14} strokeWidth={isChecked ? 3.5 : 2} className={isChecked ? 'text-white' : otherOwner ? 'text-amber-500' : 'text-slate-300 opacity-0 hover:opacity-50'} />
+                                      {isChecked && (
+                                        <Check size={14} strokeWidth={3.5} className="text-white" />
+                                      )}
                                     </button>
                                   </td>
                                 );
@@ -4028,7 +4286,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           {/* الإحصائيات والأزرار اليسرى حسب الخطوة والتبويب النشط */}
           {currentStep === 2 ? (
             <div className="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-2.5 order-2 sm:order-1 flex-wrap">
-              <span>معلمو الصف: {teacherRelations.length}</span>
+              <span>معلمو المرحلة: {teacherRelations.length}</span>
               <span>•</span>
               <span>المواد المسندة: {subjectsList.filter(s => teacherRelations.some(r => isSubjectAssignedToTeacher(r, s))).length} من {subjectsList.length}</span>
               <button
@@ -4111,68 +4369,79 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
       </div>
 
-      {/* نافذة تعديل نصاب مادة */}
+      {/* نافذة ملاحظات المادة */}
       {editingSubject && (
-        <div className="fixed inset-0 z-60 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 overscroll-contain">
+        <div
+          className="fixed inset-0 z-60 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingSubject(null);
+          }}
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 overscroll-contain">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
               <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                <Edit3 size={16} className="text-blue-600" />
-                <span>تعديل نصاب المادة</span>
+                <MessageSquare size={16} className="text-amber-600" />
+                <span>ملاحظات المادة</span>
               </h3>
-              <button onClick={() => setEditingSubject(null)} className="text-slate-400 hover:text-slate-600">
+              <button
+                type="button"
+                onClick={() => setEditingSubject(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
             
             <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-700">اسم المادة:</label>
-              {isAdmin ? (
-                <input
-                  type="text"
-                  value={editingSubject.name}
-                  onChange={(e) => setEditingSubject({ ...editingSubject, name: e.target.value })}
-                  placeholder="اسم المادة..."
-                  className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              ) : (
-                <div className="text-sm font-black text-slate-900 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                  {editingSubject.name}
-                </div>
-              )}
+              <label className="text-xs font-bold text-slate-700">المادة:</label>
+              <div className="text-sm font-black text-slate-900 bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                <span>{editingSubject.name}</span>
+                <span className="text-xs font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-lg border border-purple-200">
+                  {editingSubject.periods} حصة
+                </span>
+              </div>
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-700">عدد الحصص الأسبوعية:</label>
-              <input
-                type="number"
-                min={0}
-                max={30}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700">اكتب الملاحظة:</label>
+              <textarea
+                rows={4}
                 autoFocus
-                value={editingSubject.periods}
-                onChange={(e) => setEditingSubject({ ...editingSubject, periods: parseInt(e.target.value, 10) || 0 })}
-                className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl text-center text-lg font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSaveSubjectEdit();
-                }}
+                value={editingSubject.notes || ''}
+                onChange={(e) => setEditingSubject({ ...editingSubject, notes: e.target.value })}
+                placeholder="اكتب ملاحظتك حول هذه المادة هنا..."
+                className="w-full py-2.5 px-3 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
               />
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingSubject(null)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveSubjectEdit}
-                className="px-5 py-2 bg-[#0f172a] hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs"
-              >
-                حفظ التعديل
-              </button>
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <div>
+                {editingSubject.notes && editingSubject.notes.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingSubject({ ...editingSubject, notes: '' })}
+                    className="px-3 py-2 text-rose-600 hover:bg-rose-50 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    مسح الملاحظة
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingSubject(null)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveSubjectEdit}
+                  className="px-5 py-2 bg-[#0f172a] hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs"
+                >
+                  حفظ الملاحظة
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -4187,7 +4456,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                 <h3 className="text-sm font-black text-slate-900">إضافة مادة دراسية جديدة</h3>
                 <p className="text-[11px] text-purple-700 font-bold mt-0.5">
                   خاصة بـ: {selectedGrade} ({selectedStage}) • {studySystem}
-                  {isSpecialEdTrackVisible && ` • مسار: ${specialEdTrack}`}
+                  {isSpecialEdTrackVisible && ` • نوع الإعاقة: ${specialEdTrack}`}
                   {` • ${selectedSemester}`}
                   {isSecondaryTrackVisible && ` • ${secondaryTrack}`}
                 </p>
@@ -4489,10 +4758,10 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
               </label>
               {(() => {
                 const stageStaff = registeredStaff.filter(t => {
-                  const secMatches = sectionMatchesStaff(t.section, selectedRelationSection);
-                  const tStg = (t.stage || '').trim();
-                  const stgMatches = !tStg || tStg === complementaryStage || tStg.includes(complementaryStage) || complementaryStage.includes(tStg);
-                  return secMatches && stgMatches;
+                  const secMatches = sectionMatchesStaff(t.section, selectedRelationSection, t.stage);
+                  const stgMatches = stageMatchesStaff(t.stage, complementaryStage);
+                  const trkMatches = teacherMatchesTrack(t, studySystem);
+                  return secMatches && stgMatches && trkMatches;
                 });
 
                 const existingTeacherNames = new Set(teacherRelations.map(r => r.teacherName.trim()));
@@ -4501,7 +4770,9 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                 if (stageStaff.length === 0) {
                   return (
                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-center text-xs text-amber-800 font-medium">
-                      لا يوجد معلمون مسجلون في «بطاقة بيانات الكادر التعليمي» لقسم ({selectedRelationSection}) ومرحلة ({complementaryStage}).
+                      {isSpecialEdTrackVisible
+                        ? `لا يوجد معلمون مرتبطون بـ (تربية خاصة) مسجلون في «بطاقة بيانات الكادر التعليمي» لقسم (${selectedRelationSection}) ومرحلة (${complementaryStage}).`
+                        : `لا يوجد معلمون مسجلون في «بطاقة بيانات الكادر التعليمي» لقسم (${selectedRelationSection}) ومرحلة (${complementaryStage}).`}
                     </div>
                   );
                 }

@@ -20,8 +20,7 @@ import { arabicIncludes } from '../lib/arabicUtils';
 import {
   DEFAULT_TRACKS,
   DEFAULT_STUDENT_SECTIONS,
-  DEFAULT_BOYS_STAGES,
-  DEFAULT_GIRLS_STAGES,
+  DEFAULT_UNIFIED_STAGES,
   DEFAULT_KG_GRADES,
   DEFAULT_PRIMARY_GRADES,
   DEFAULT_MIDDLE_GRADES,
@@ -73,12 +72,17 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
 
   // 1. خيارات المسار العام (مشتركة مع إمكانية إدارة للأدمن)
   const [trackOptions, setTrackOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_tracks_v1', DEFAULT_TRACKS)
+    loadCustomOptions('custom_tracks_v2', DEFAULT_TRACKS)
   );
 
-  // 2. خيارات القسم
+  // 2. خيارات القسم (موحدة في كل البطاقات)
   const [sectionOptions, setSectionOptions] = useState<string[]>(() => 
-    loadCustomOptions('custom_student_sections_v1', DEFAULT_STUDENT_SECTIONS)
+    loadCustomOptions('custom_sections_v2', DEFAULT_STUDENT_SECTIONS)
+  );
+
+  // 2.5 خيارات المرحلة (موحدة في كل البطاقات)
+  const [stageOptions, setStageOptions] = useState<string[]>(() =>
+    loadCustomOptions('custom_stages_v2', DEFAULT_UNIFIED_STAGES)
   );
 
   // 3. خيارات مسار الثانوي التخصصي
@@ -88,44 +92,41 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
 
   // مزامنة الخيارات مع فايربيس في الخلفية
   useEffect(() => {
-    fetchCustomOptionsFromFirestore('custom_tracks_v1', DEFAULT_TRACKS).then(setTrackOptions);
-    fetchCustomOptionsFromFirestore('custom_student_sections_v1', DEFAULT_STUDENT_SECTIONS).then(setSectionOptions);
+    fetchCustomOptionsFromFirestore('custom_tracks_v2', DEFAULT_TRACKS).then(setTrackOptions);
+    fetchCustomOptionsFromFirestore('custom_sections_v2', DEFAULT_STUDENT_SECTIONS).then(setSectionOptions);
+    fetchCustomOptionsFromFirestore('custom_stages_v2', DEFAULT_UNIFIED_STAGES).then(setStageOptions);
     fetchCustomOptionsFromFirestore('custom_secondary_tracks_v1', DEFAULT_SECONDARY_TRACKS).then(setSecondaryTrackOptions);
   }, []);
 
   // الحقول الأساسية للنموذج
-  const [track, setTrack] = useState(trackOptions[0] || 'أهلي');
-  const [section, setSection] = useState<'بنين' | 'بنات' | string>(sectionOptions[0] || 'بنين');
+  const [track, setTrack] = useState(trackOptions[0] || 'مسار أهلي');
+  const [section, setSection] = useState<string>(() =>
+    sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين')
+  );
   
-  // المرحلة: تتوقف على القسم (بنين لا يظهر فيها تمهيدي، بنات يظهر فيها تمهيدي)
-  const currentStageOptions = useMemo(() => {
-    return section === 'بنات' ? DEFAULT_GIRLS_STAGES : DEFAULT_BOYS_STAGES;
-  }, [section]);
+  const currentStageOptions = stageOptions;
 
-  const [stage, setStage] = useState<string>(() => (section === 'بنات' ? 'تمهيدي' : 'ابتدائي'));
+  const [stage, setStage] = useState<string>(() => stageOptions[0] || 'تمهيدي');
+
+  const getGradesForStageName = (stg: string): string[] => {
+    if (stg === 'تمهيدي' || stg.includes('تمهيدي')) return DEFAULT_KG_GRADES;
+    if (stg.includes('ابتدائي')) return DEFAULT_PRIMARY_GRADES;
+    if (stg.includes('متوسط')) return DEFAULT_MIDDLE_GRADES;
+    if (stg.includes('ثانوي')) return DEFAULT_SECONDARY_GRADES;
+    return DEFAULT_PRIMARY_GRADES;
+  };
 
   // الصف: يتوقف تماماً على المرحلة المختارة
   const currentGradeOptions = useMemo(() => {
-    switch (stage) {
-      case 'تمهيدي':
-        return DEFAULT_KG_GRADES;
-      case 'ابتدائي':
-        return DEFAULT_PRIMARY_GRADES;
-      case 'متوسط':
-        return DEFAULT_MIDDLE_GRADES;
-      case 'ثانوي':
-        return DEFAULT_SECONDARY_GRADES;
-      default:
-        return DEFAULT_PRIMARY_GRADES;
-    }
+    return getGradesForStageName(stage);
   }, [stage]);
 
-  const [grade, setGrade] = useState<string>(() => currentGradeOptions[0] || 'أول ابتدائي');
+  const [grade, setGrade] = useState<string>(() => getGradesForStageName(stageOptions[0] || 'تمهيدي')[0] || 'KG1');
 
   // عدد الفصول (1 إلى 10)
   const [classCount, setClassCount] = useState<string>('1');
 
-  // مسار المرحلة الثانوية (يظهر عند اختيار المرحلة = ثانوي)
+  // مسار المرحلة الثانوية (يظهر عند اختيار المرحلة = ثانوي بنين / ثانوي بنات)
   const [secondaryTrack, setSecondaryTrack] = useState<string>(secondaryTrackOptions[0] || 'مسار عام');
 
   // مدخل نوع الطلاب (بنين أو بنات لغير التمهيدي)
@@ -141,16 +142,11 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
   const [kgGirlsSaudi, setKgGirlsSaudi] = useState<string>('');
   const [kgGirlsNonSaudi, setKgGirlsNonSaudi] = useState<string>('');
 
-  // تحديث المرحلة تلقائياً إذا تغير القسم إلى بنين وكان تمهيدي
   const handleSectionChange = (newSec: string) => {
     setSection(newSec);
     if (newSec === 'بنين') {
-      if (stage === 'تمهيدي') {
-        setStage('ابتدائي');
-        setGrade(DEFAULT_PRIMARY_GRADES[0]);
-      }
       setStudentType('بنين');
-    } else {
+    } else if (newSec === 'بنات') {
       setStudentType('بنات');
     }
   };
@@ -158,24 +154,13 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
   // تحديث الصف تلقائياً عند تغيير المرحلة
   const handleStageChange = (newStage: string) => {
     setStage(newStage);
-    let newDefaultGrade = '';
-    switch (newStage) {
-      case 'تمهيدي':
-        newDefaultGrade = DEFAULT_KG_GRADES[0];
-        break;
-      case 'ابتدائي':
-        newDefaultGrade = DEFAULT_PRIMARY_GRADES[0];
-        break;
-      case 'متوسط':
-        newDefaultGrade = DEFAULT_MIDDLE_GRADES[0];
-        break;
-      case 'ثانوي':
-        newDefaultGrade = DEFAULT_SECONDARY_GRADES[0];
-        break;
-      default:
-        newDefaultGrade = DEFAULT_PRIMARY_GRADES[0];
+    const nextGrades = getGradesForStageName(newStage);
+    setGrade(nextGrades[0] || DEFAULT_PRIMARY_GRADES[0]);
+    if (newStage.includes('بنات')) {
+      setStudentType('بنات');
+    } else if (newStage.includes('بنين')) {
+      setStudentType('بنين');
     }
-    setGrade(newDefaultGrade);
   };
 
   // نافذة إدارة الخيارات للأدمن
@@ -213,11 +198,11 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     switch (key) {
       case 'track':
         setTrackOptions(newOpts);
-        storageKey = 'custom_tracks_v1';
+        storageKey = 'custom_tracks_v2';
         break;
       case 'section':
         setSectionOptions(newOpts);
-        storageKey = 'custom_student_sections_v1';
+        storageKey = 'custom_sections_v2';
         break;
       case 'secondaryTrack':
         setSecondaryTrackOptions(newOpts);
@@ -461,10 +446,10 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
   // تعبئة النموذج ببيانات سجل محدد للتعديل
   const populateRecordData = (record: LoadedClassStats) => {
     setSelectedRecord(record);
-    setTrack(record.track || trackOptions[0] || 'أهلي');
+    setTrack(record.track || trackOptions[0] || 'مسار أهلي');
     setSection(record.section || 'بنين');
-    setStage(record.stage || 'ابتدائي');
-    setGrade(record.grade || 'أول ابتدائي');
+    setStage(record.stage || stageOptions[0] || 'تمهيدي');
+    setGrade(record.grade || getGradesForStageName(record.stage || 'تمهيدي')[0]);
     setClassCount(String(record.classCount || 1));
     setSecondaryTrack(record.secondaryTrack || secondaryTrackOptions[0] || 'مسار عام');
     setStudentType(record.studentType || (record.section === 'بنات' ? 'بنات' : 'بنين'));
@@ -500,14 +485,15 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     setSelectedRecord(null);
     setSearchQuery('');
     setIsSearchOpen(false);
-    setTrack(trackOptions[0] || 'أهلي');
-    setSection(sectionOptions[0] || 'بنين');
-    const defaultStg = (sectionOptions[0] === 'بنات' ? 'تمهيدي' : 'ابتدائي');
+    setTrack(trackOptions[0] || 'مسار أهلي');
+    const defaultSec = sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين');
+    setSection(defaultSec);
+    const defaultStg = stageOptions[0] || 'تمهيدي';
     setStage(defaultStg);
-    setGrade(defaultStg === 'تمهيدي' ? DEFAULT_KG_GRADES[0] : DEFAULT_PRIMARY_GRADES[0]);
+    setGrade(getGradesForStageName(defaultStg)[0] || DEFAULT_KG_GRADES[0]);
     setClassCount('1');
     setSecondaryTrack(secondaryTrackOptions[0] || 'مسار عام');
-    setStudentType(sectionOptions[0] === 'بنات' ? 'بنات' : 'بنين');
+    setStudentType(defaultSec === 'بنات' ? 'بنات' : 'بنين');
     setSaudiCount('');
     setNonSaudiCount('');
     setKgBoysSaudi('');
@@ -550,7 +536,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
       stage: stage.trim(),
       grade: grade.trim(),
       classCount: parsedClasses,
-      secondaryTrack: stage === 'ثانوي' ? secondaryTrack.trim() : undefined,
+      secondaryTrack: stage.includes('ثانوي') ? secondaryTrack.trim() : undefined,
       studentType: stage !== 'تمهيدي' ? studentType : undefined,
       saudiCount: sCount,
       nonSaudiCount: nsCount,
@@ -629,7 +615,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
       stage: stage.trim(),
       grade: grade.trim(),
       classCount: parsedClasses,
-      secondaryTrack: stage === 'ثانوي' ? secondaryTrack.trim() : undefined,
+      secondaryTrack: stage.includes('ثانوي') ? secondaryTrack.trim() : undefined,
       studentType: stage !== 'تمهيدي' ? studentType : undefined,
       saudiCount: sCount,
       nonSaudiCount: nsCount,
@@ -705,7 +691,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
   };
 
   const modalContent = (
-    <div className="fixed inset-0 z-[9999] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overscroll-contain" dir="rtl">
+    <div className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" dir="rtl">
       
       {/* نافذة تأكيد الحذف */}
       {recordToDelete && (
@@ -741,14 +727,14 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
         </div>
       )}
 
-      {/* النافذة الرئيسية */}
+      {/* النافذة الرئيسية - ملء الشاشة بالكامل */}
       <div 
         ref={formTopRef}
-        className="relative w-full max-w-5xl lg:max-w-6xl h-auto max-h-[96vh] bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col justify-between my-auto animate-in fade-in zoom-in-95 duration-150 overscroll-contain"
+        className="relative w-full h-full bg-white overflow-hidden flex flex-col justify-between animate-in fade-in duration-150 overscroll-contain"
       >
         
         {/* 1. شريط العنوان العلوي */}
-        <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 shadow-xs flex items-center justify-between shrink-0">
+        <div className="bg-white border-b border-slate-200 px-3 sm:px-5 py-2 shadow-xs flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 sm:p-2 bg-emerald-50 text-emerald-600 rounded-xl border border-emerald-100">
               <BarChart3 size={22} />
@@ -788,7 +774,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
         </div>
 
         {/* 2. محتوى النافذة المنبثقة القابل للتمرير */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-4 overscroll-contain custom-scrollbar">
+        <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-2.5 space-y-3 overscroll-contain custom-scrollbar">
 
           {/* شريط البحث المباشر للوصول السريع والتعديل والحذف */}
           <div className="space-y-2">
@@ -1031,7 +1017,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
               </div>
 
               {/* 6. مسار المرحلة الثانوية التخصصي (يظهر فقط عند اختيار الثانوي) */}
-              {stage === 'ثانوي' && (
+              {stage.includes('ثانوي') && (
                 <div className="bg-sky-50/70 border border-sky-200 p-3 rounded-xl animate-in fade-in">
                   <div className="flex items-center justify-between mb-2">
                     <label className="flex items-center gap-1.5 text-xs font-black text-sky-900">

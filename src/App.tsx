@@ -5728,7 +5728,7 @@ function App() {
         document.body
       )}
 
-      <div className="max-w-6xl mx-auto space-y-6 md:space-y-8 flex-1 w-full flex flex-col">
+      <div className="w-full space-y-5 md:space-y-6 flex-1 flex flex-col">
         
         {/* الترويسة والشعارات */}
         <header className="relative w-full flex flex-col gap-4 md:gap-6">
@@ -6222,7 +6222,7 @@ function App() {
             <motion.div 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              className="fixed inset-0 z-[9999] bg-slate-100 flex flex-col w-screen h-screen overflow-hidden p-2 sm:p-4 md:p-5 m-0 rounded-none overscroll-contain"
+              className="fixed inset-0 z-[9999] bg-slate-100 flex flex-col w-screen h-screen overflow-hidden p-1 sm:p-2 m-0 rounded-none overscroll-contain"
             >
               <div className="flex flex-col lg:flex-row justify-between items-center mb-3 gap-3 bg-white p-3.5 md:p-4 rounded-xl border border-slate-200 shadow-sm shrink-0">
                 <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
