@@ -11,7 +11,9 @@ import {
   saveAdminToFirestore, 
   getAdminsFromFirestore, 
   deleteAdminFromFirestore,
-  updateAdminInFirestore
+  updateAdminInFirestore,
+  matchesAcademicYear,
+  getYearScopedStorageKey
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { DatePickerField } from './DatePickerField';
@@ -363,29 +365,38 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onBack, adminToDelete]);
 
-  // جلب البيانات: فقط وحصرياً ما يتم تسجيله جديداً في الكادر الإداري
+  const yearStorageKey = getYearScopedStorageKey(STORAGE_KEY, academicYear);
+
+  const readYearLocalAdmins = (): LoadedAdmin[] => {
+    const rawLocal = safeGetStorage(yearStorageKey);
+    if (!rawLocal) return [];
+    try {
+      const parsed = JSON.parse(rawLocal);
+      return Array.isArray(parsed)
+        ? parsed.filter((a: LoadedAdmin) => a && matchesAcademicYear(a.academicYear, academicYear))
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  // جلب البيانات: فقط وحصرياً للعام الدراسي المحدد في الكادر الإداري
   const fetchAllAdmins = async () => {
     try {
-      const rawLocal = safeGetStorage(STORAGE_KEY);
-      let localList: LoadedAdmin[] = [];
-      if (rawLocal) {
-        try {
-          localList = JSON.parse(rawLocal);
-        } catch {
-          localList = [];
-        }
-      }
+      const localList = readYearLocalAdmins();
 
       try {
         const fsAdmins = await getAdminsFromFirestore();
         const map = new Map<string, LoadedAdmin>();
         
         localList.forEach(a => {
-          if (a && a.jobNum) map.set(a.jobNum, a);
+          if (a && a.jobNum && matchesAcademicYear(a.academicYear, academicYear)) {
+            map.set(a.jobNum, a);
+          }
         });
 
         fsAdmins.forEach(a => {
-          if (a && a.jobNum) {
+          if (a && a.jobNum && matchesAcademicYear(a.academicYear, academicYear)) {
             map.set(a.jobNum, { ...a, source: 'firestore' });
           }
         });
@@ -395,7 +406,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
           ? merged
           : merged.filter(a => a.complexName === complexName || (!a.complexName && complexName === 'دار القلم'));
         setAllAdmins(filtered);
-        safeSetStorage(STORAGE_KEY, JSON.stringify(merged));
+        safeSetStorage(yearStorageKey, JSON.stringify(merged));
       } catch (err) {
         console.warn('Firestore fallback to local storage for admins:', err);
         const filteredLocal = (complexName === 'كل المجمعات')
@@ -410,7 +421,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
 
   useEffect(() => {
     fetchAllAdmins();
-  }, []);
+  }, [academicYear, complexName]);
 
   // نتائج البحث المفلترة بالاسم أو الرقم الوظيفي حصراً في الكادر الإداري مع مراعاة كافة الفروق الإملائية
   const searchResults = React.useMemo(() => {
@@ -550,7 +561,9 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
 
     const updatedList = [newAdmin, ...allAdmins.filter(a => a.jobNum !== newAdmin.jobNum)];
     setAllAdmins(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalAdmins();
+    const updatedYearCache = [newAdmin, ...yearCached.filter(a => a.jobNum !== newAdmin.jobNum)];
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     // عند الحفظ: تفريغ النموذج ويبقى زر الحفظ فقط دون ظهور تعديل أو حذف
     handleResetForm();
@@ -626,7 +639,11 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     );
 
     setAllAdmins(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalAdmins();
+    const updatedYearCache = yearCached.some(a => a.id === selectedAdmin.id || a.jobNum === selectedAdmin.jobNum)
+      ? yearCached.map(a => (a.id === selectedAdmin.id || a.jobNum === selectedAdmin.jobNum) ? updatedLoadedAdmin : a)
+      : [updatedLoadedAdmin, ...yearCached];
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     handleResetForm();
     setIsSaving(false);
@@ -657,7 +674,9 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     );
 
     setAllAdmins(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalAdmins();
+    const updatedYearCache = yearCached.filter(a => a.id !== target.id && a.jobNum !== target.jobNum);
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     if (selectedAdmin && (selectedAdmin.id === target.id || selectedAdmin.jobNum === target.jobNum)) {
       handleResetForm();
@@ -671,13 +690,13 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
 
   const modalContent = (
     <div 
-      className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
+      className="screen-enter fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
       dir="rtl"
     >
       {/* نافذة تأكيد الحذف المنبثقة والآمنة داخلياً */}
       {adminToDelete && (
-        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
-          <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-slate-200 text-center space-y-4 animate-in fade-in zoom-in-95 overscroll-contain">
+        <div className="modal-backdrop-enter fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
+          <div className="modal-panel-enter bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-slate-200 text-center space-y-4 overscroll-contain">
             <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto shadow-inner">
               <Trash2 size={24} />
             </div>
@@ -808,7 +827,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
                     searchResults.map(admin => (
                       <div
                         key={admin.id || admin.jobNum}
-                        className="p-2.5 sm:p-3 hover:bg-indigo-50/70 border-b border-slate-100 last:border-b-0 transition-colors flex items-center justify-between"
+                        className="pro-list-card card-sheen-hover p-2.5 sm:p-3 hover:bg-indigo-50/70 border-b border-slate-100 last:border-b-0 transition-colors flex items-center justify-between"
                       >
                         {/* لا يظهر إلا الاسم فقط */}
                         <div className="text-sm sm:text-base font-black text-slate-900">
@@ -1210,7 +1229,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
                   <button
                     type="submit"
                     disabled={isSaving}
-                    className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-indigo-500/25 transition-all text-xs sm:text-sm cursor-pointer"
+                    className="btn-shimmer flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-indigo-500/25 transition-all text-xs sm:text-sm cursor-pointer"
                   >
                     <Edit3 size={15} />
                     <span>{isSaving ? 'جاري التعديل...' : 'تعديل وحفظ التغييرات'}</span>
@@ -1230,7 +1249,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="flex items-center gap-1.5 px-8 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-emerald-500/25 transition-all text-sm cursor-pointer"
+                  className="btn-shimmer flex items-center gap-1.5 px-8 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-emerald-500/25 transition-all text-sm cursor-pointer"
                 >
                   <Save size={16} />
                   <span>{isSaving ? 'جاري الحفظ...' : 'حفظ بيانات الإداري'}</span>

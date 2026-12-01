@@ -1,19 +1,42 @@
 import { 
-  getUsers, loginUser, addUser, updateUser, deleteUser, saveExcelToFirestore, loadExcelFromFirestore,
-  TransferRequestRecord, getTransferRequestsFromFirestore, updateTransferRequestStatus 
+  getUsers, addUser, updateUser, deleteUser, saveExcelToFirestore, loadExcelFromFirestore,
+  TransferRequestRecord, getTransferRequestsFromFirestore, updateTransferRequestStatus,
+  matchesAcademicYear, getYearScopedStorageKey
 } from './lib/api';
-import { TeacherFormScreen } from './components/TeacherFormScreen';
-import { AdminFormScreen } from './components/AdminFormScreen';
-import { SupportFormScreen } from './components/SupportFormScreen';
-import { ClassStatsFormScreen } from './components/ClassStatsFormScreen';
-import { AssignmentsScreen } from './components/AssignmentsScreen';
+import { LoginScreen } from './components/LoginScreen';
 import { PendingTransfersModal } from './components/PendingTransfersModal';
 import { useBodyScrollLock } from './hooks/useBodyScrollLock';
 import { arabicIncludes } from './lib/arabicUtils';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  AmbientBackdrop,
+  SpotlightCard,
+  dashboardContainerVariants,
+  dashboardItemVariants,
+  cardGridContainerVariants,
+  complexBannerVariants,
+  smoothEase,
+} from './components/MotionEffects';
 import * as XLSX from 'xlsx';
+
+// تحميل الشاشات الثقيلة عند الطلب فقط لتسريع شاشة تسجيل الدخول والإقلاع الأولي
+const TeacherFormScreen = lazy(() =>
+  import('./components/TeacherFormScreen').then((m) => ({ default: m.TeacherFormScreen }))
+);
+const AdminFormScreen = lazy(() =>
+  import('./components/AdminFormScreen').then((m) => ({ default: m.AdminFormScreen }))
+);
+const SupportFormScreen = lazy(() =>
+  import('./components/SupportFormScreen').then((m) => ({ default: m.SupportFormScreen }))
+);
+const ClassStatsFormScreen = lazy(() =>
+  import('./components/ClassStatsFormScreen').then((m) => ({ default: m.ClassStatsFormScreen }))
+);
+const AssignmentsScreen = lazy(() =>
+  import('./components/AssignmentsScreen').then((m) => ({ default: m.AssignmentsScreen }))
+);
 import { 
   Save, Calendar, Building2, UserSquare2, 
   Building, GraduationCap, Users, Briefcase, UserCog, HeartHandshake, FileText,
@@ -540,13 +563,8 @@ function InCellGeneralEditor({
 }
 
 function App() {
-  // Authentication states
+  // Authentication state (حقول نموذج الدخول معزولة داخل LoginScreen لمنع إعادة رسم التطبيق مع كل حرف)
   const [user, setUser] = useState<{username: string, role: string, complex?: string} | null>(null);
-  const [loginUsername, setLoginUsername] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [loginError, setLoginError] = useState('');
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   const COMPLEXES_LIST = [
     'دار القلم', 'رائدة السلام', 'رحاب المعرفة', 'أضواء الرياض النهضة',
@@ -595,6 +613,7 @@ function App() {
   
   // حالة تخزين البيانات بعد الضغط على حفظ لعرضها
   const [savedData, setSavedData] = useState<{ complex: string; year: string; path: string } | null>(null);
+  const activeAcademicYear = savedData?.year || academicYear;
 
   useEffect(() => {
     if (user && user.role !== 'admin' && user.complex) {
@@ -667,9 +686,10 @@ function App() {
         }
       } catch {}
 
-      // تصفية الطلبات المعلقة فقط، والموجهة لهذا المجمع (أو كل المجمعات للأدمن)
+      // تصفية الطلبات المعلقة فقط، للعام الدراسي المحدد والموجهة لهذا المجمع (أو كل المجمعات للأدمن)
       const pending = allReqs.filter(r => {
         if (r.status !== 'pending') return false;
+        if (!matchesAcademicYear(r.fullData?.academicYear, activeAcademicYear)) return false;
         if (!currentTarget || currentTarget === 'كل المجمعات') return true;
         return r.toComplex === currentTarget;
       });
@@ -686,7 +706,7 @@ function App() {
       const interval = setInterval(fetchPendingTransfers, 8000);
       return () => clearInterval(interval);
     }
-  }, [user, complexName]);
+  }, [user, complexName, activeAcademicYear]);
 
   const handleApproveTransfer = async (req: TransferRequestRecord) => {
     // إزالة فورية من القائمة المعلقة في الواجهة
@@ -704,10 +724,12 @@ function App() {
           localStorage.setItem('transfer_requests_v1', JSON.stringify(updated));
         }
 
-        // تحديث كاش الموظف محلياً لنقله للمجمع الجديد فوراً
+        // تحديث كاش الموظف محلياً لنقله للمجمع الجديد فوراً داخل نفس العام الدراسي
         const targetComplex = req.toComplex;
+        const reqYear = req.fullData?.academicYear || activeAcademicYear;
         if (req.employeeType === 'teacher') {
-          const rawTeachers = localStorage.getItem('registered_teachers_v1');
+          const teacherKey = getYearScopedStorageKey('registered_teachers_fresh_v1', reqYear);
+          const rawTeachers = localStorage.getItem(teacherKey);
           if (rawTeachers) {
             const tList = JSON.parse(rawTeachers);
             const updatedT = tList.map((t: any) => 
@@ -715,10 +737,11 @@ function App() {
                 ? { ...t, complexName: targetComplex }
                 : t
             );
-            localStorage.setItem('registered_teachers_v1', JSON.stringify(updatedT));
+            localStorage.setItem(teacherKey, JSON.stringify(updatedT));
           }
         } else if (req.employeeType === 'admin') {
-          const rawAdmins = localStorage.getItem('registered_admins_v1');
+          const adminKey = getYearScopedStorageKey('registered_admins_fresh_v1', reqYear);
+          const rawAdmins = localStorage.getItem(adminKey);
           if (rawAdmins) {
             const aList = JSON.parse(rawAdmins);
             const updatedA = aList.map((a: any) => 
@@ -726,10 +749,11 @@ function App() {
                 ? { ...a, complexName: targetComplex }
                 : a
             );
-            localStorage.setItem('registered_admins_v1', JSON.stringify(updatedA));
+            localStorage.setItem(adminKey, JSON.stringify(updatedA));
           }
         } else if (req.employeeType === 'support') {
-          const rawSupport = localStorage.getItem('registered_support_staff_v1');
+          const supportKey = getYearScopedStorageKey('registered_support_staff_fresh_v1', reqYear);
+          const rawSupport = localStorage.getItem(supportKey);
           if (rawSupport) {
             const sList = JSON.parse(rawSupport);
             const updatedS = sList.map((s: any) => 
@@ -737,7 +761,7 @@ function App() {
                 ? { ...s, complexName: targetComplex }
                 : s
             );
-            localStorage.setItem('registered_support_staff_v1', JSON.stringify(updatedS));
+            localStorage.setItem(supportKey, JSON.stringify(updatedS));
           }
         }
       } catch (locErr) {
@@ -1133,7 +1157,7 @@ function App() {
     try {
       setIsLoadingExcel(true);
       
-      let arrayBuffer = await loadExcelFromFirestore();
+      let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear);
       if (!arrayBuffer) {
         const response = await fetch('/data.xlsx');
         arrayBuffer = await response.arrayBuffer();
@@ -3126,6 +3150,10 @@ function App() {
   };
 
   const handleSave = () => {
+    if (savedData?.year !== academicYear || savedData?.complex !== complexName) {
+      setModifiedSheets({});
+      setActiveSheet(null);
+    }
     setSavedData({
       complex: complexName,
       year: academicYear,
@@ -3136,9 +3164,8 @@ function App() {
   const handleSaveToOriginal = async () => {
     if (!activeSheet) return;
     try {
-      // 1. Get original file
-      
-      let arrayBuffer = await loadExcelFromFirestore();
+      // 1. Get original file for active academic year
+      let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear);
       if (!arrayBuffer) {
         const response = await fetch('/data.xlsx');
         arrayBuffer = await response.arrayBuffer();
@@ -3205,8 +3232,8 @@ function App() {
         // Write to array buffer
         const outBuffer = XLSX.write(workbook, { type: 'array', bookType: 'xlsx' });
         
-        // Post to server to save directly
-        const saveRes = await saveExcelToFirestore(outBuffer);
+        // Post to server to save directly for the active academic year
+        const saveRes = await saveExcelToFirestore(outBuffer, activeAcademicYear);
         if (saveRes.success) {
           showToast('تم الحفظ في الملف الأصلي بنجاح!', 'success');
           // Update local state modified sheets as well just in case
@@ -3321,20 +3348,9 @@ function App() {
     ]
   };
 
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    show: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.1
-      }
-    }
-  };
+  const containerVariants = dashboardContainerVariants;
 
-  const itemVariants = {
-    hidden: { opacity: 0, y: 30 },
-    show: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 300, damping: 24 } }
-  };
+  const itemVariants = dashboardItemVariants;
 
   const getColLetter = (index: number) => {
     let letter = '';
@@ -5395,33 +5411,17 @@ function App() {
     );
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsLoggingIn(true);
-    setLoginError('');
-    try {
-      
-      const data = await loginUser(loginUsername, loginPassword);
-      if (data.success) {
-
-        setUser({ username: data.username, role: data.role, complex: data.complex });
-        setSelectedCategory(null);
-        const initialComplex = data.role === 'admin' ? 'كل المجمعات' : (data.complex || 'دار القلم');
-        setComplexName(initialComplex);
-        setSavedData({
-          complex: initialComplex,
-          year: academicYear,
-          path: pathName
-        });
-      } else {
-        setLoginError(data.error || 'خطأ في تسجيل الدخول');
-      }
-    } catch (err) {
-      setLoginError('تعذر الاتصال بالخادم');
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
+  const handleLoginSuccess = useCallback((userData: { username: string; role: string; complex?: string }) => {
+    setUser(userData);
+    setSelectedCategory(null);
+    const initialComplex = userData.role === 'admin' ? 'كل المجمعات' : (userData.complex || 'دار القلم');
+    setComplexName(initialComplex);
+    setSavedData({
+      complex: initialComplex,
+      year: academicYear,
+      path: pathName
+    });
+  }, [academicYear, pathName]);
 
   
   const handleAddUser = async (e: React.FormEvent) => {
@@ -5498,92 +5498,23 @@ function App() {
   };
 
   if (!user) {
-    return (
-      <div id="login-container" className="min-h-screen flex flex-col justify-center items-center p-4 font-sans dir-rtl text-right relative bg-slate-900/10 backdrop-blur-[1px]" dir="rtl">
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="bg-white/95 backdrop-blur-md p-8 sm:p-10 rounded-[2rem] shadow-2xl w-full max-w-md border border-white/80 flex flex-col items-center relative overflow-hidden"
-        >
-          <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-blue-500 to-emerald-400"></div>
-          
-          <img src="/1000099843-removebg-preview.png" alt="التنمية المتكاملة" className="h-32 object-contain mb-8 drop-shadow-sm" />
-          <h1 className="text-2xl font-bold text-slate-800 mb-6 text-center">تسجيل الدخول للنظام</h1>
-          
-          {loginError && (
-            <div className="bg-red-50 text-red-600 p-4 rounded-xl w-full mb-6 text-sm border border-red-100 font-medium text-center">
-              {loginError}
-            </div>
-          )}
-
-          <form onSubmit={handleLogin} className="w-full flex flex-col gap-5">
-            <div>
-              <label className="block text-sm font-bold text-slate-700 mb-2">اسم المستخدم</label>
-              <div className="relative">
-                <input 
-                  type="text" 
-                  value={loginUsername}
-                  onChange={e => setLoginUsername(e.target.value)}
-                  className="w-full pl-4 pr-12 py-3.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 focus:bg-white transition-all text-slate-800 font-medium"
-                  placeholder="أدخل اسم المستخدم"
-                  required
-                />
-                <UserSquare2 className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
-              </div>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-bold text-slate-700 mb-2">كلمة المرور</label>
-              <div className="relative">
-                <input 
-                  type={showLoginPassword ? "text" : "password"} 
-                  value={loginPassword}
-                  onChange={e => setLoginPassword(e.target.value)}
-                  className="w-full pl-12 pr-12 py-3.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 focus:bg-white transition-all text-slate-800 font-medium"
-                  placeholder="أدخل كلمة المرور"
-                  required
-                />
-                <Briefcase className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
-                <button 
-                  type="button"
-                  onClick={() => setShowLoginPassword(!showLoginPassword)}
-                  className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none"
-                >
-                  {showLoginPassword ? <EyeOff size={20} /> : <Eye size={20} />}
-                </button>
-              </div>
-            </div>
-
-            <button 
-              type="submit" 
-              disabled={isLoggingIn}
-              className="w-full mt-2 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-4 rounded-xl shadow-md hover:shadow-lg active:scale-[0.98] transition-all disabled:opacity-70 flex items-center justify-center gap-2"
-            >
-              {isLoggingIn ? 'جاري التحقق...' : (
-                <>
-                  دخول للنظام
-                  <ArrowLeft size={20} />
-                </>
-              )}
-            </button>
-          </form>
-        </motion.div>
-      </div>
-    );
+    return <LoginScreen onLoginSuccess={handleLoginSuccess} />;
   }
 
   return (
-    <div id="main-app-container" className="min-h-screen flex flex-col bg-slate-50/80 text-slate-800 font-sans p-3 sm:p-6 md:p-12 relative" dir="rtl">
+    <div id="main-app-container" className="min-h-screen flex flex-col bg-slate-50/75 text-slate-800 font-sans p-3 sm:p-6 md:p-12 relative overflow-x-clip" dir="rtl">
+      <AmbientBackdrop variant="dashboard" />
+
       {/* لوحة إدارة المستخدمين للأدمن فقط */}
       {showSettings && user.role === 'admin' && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[9999] flex items-center justify-center p-4 overscroll-contain">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden flex flex-col overscroll-contain">
-            <div className="p-4 border-b flex justify-between items-center bg-slate-50">
+        <div className="modal-backdrop-enter fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[9999] flex items-center justify-center p-4 overscroll-contain">
+          <div className="modal-panel-enter bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col overscroll-contain border border-slate-200/80">
+            <div className="p-4 border-b flex justify-between items-center bg-gradient-to-l from-blue-50/80 to-slate-50">
               <h2 className="text-xl font-bold flex items-center gap-2">
                 <UserCog size={20} className="text-blue-600" />
                 إدارة المستخدمين
               </h2>
-              <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer">
+              <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-slate-600 hover:rotate-90 transition-all duration-200 p-1 cursor-pointer">
                 <X size={24} />
               </button>
             </div>
@@ -5728,43 +5659,54 @@ function App() {
         document.body
       )}
 
-      <div className="w-full space-y-5 md:space-y-6 flex-1 flex flex-col">
+      <div className="w-full space-y-5 md:space-y-6 flex-1 flex flex-col relative z-10">
         
         {/* الترويسة والشعارات */}
-        <header className="relative w-full flex flex-col gap-4 md:gap-6">
-          <div className="w-full flex justify-end items-center">
+        <motion.header 
+          initial={{ opacity: 0, y: -14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.42, ease: smoothEase }}
+          className="relative w-full flex flex-col gap-4 md:gap-6"
+        >
+          <div className="w-full flex justify-end items-center flex-wrap gap-2">
             {user.role === 'admin' && (
-              <button 
+              <motion.button 
+                whileHover={{ y: -2, scale: 1.02 }}
+                whileTap={{ scale: 0.96 }}
                 onClick={() => setShowSettings(true)}
-                className="bg-white border border-blue-200 hover:bg-blue-50 text-blue-700 px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm transition-all font-bold text-sm cursor-pointer ml-2"
+                className="glass-surface border border-blue-200/90 hover:bg-blue-50/95 hover:border-blue-300 text-blue-700 px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm hover:shadow-md hover:shadow-blue-500/10 transition-all font-bold text-sm cursor-pointer"
               >
                 <UserCog size={18} />
                 إدارة المستخدمين
-              </button>
+              </motion.button>
             )}
 
             {/* أيقونة طلبات معلقة بجوار تسجيل الخروج */}
-            <button 
+            <motion.button 
+              whileHover={{ y: -2, scale: 1.02 }}
+              whileTap={{ scale: 0.96 }}
               type="button"
               onClick={() => setShowPendingTransfersModal(true)}
-              className="relative bg-white border border-amber-300 hover:bg-amber-50 text-amber-900 px-3.5 py-2.5 rounded-xl flex items-center gap-2 shadow-sm transition-all font-bold text-sm cursor-pointer ml-2"
+              className="group relative glass-surface border border-amber-300/90 hover:bg-amber-50/95 hover:border-amber-400 text-amber-900 px-3.5 py-2.5 rounded-xl flex items-center gap-2 shadow-sm hover:shadow-md hover:shadow-amber-500/15 transition-all font-bold text-sm cursor-pointer"
               title="الطلبات المعلقة لنقل الموظفين"
             >
               <div className="relative">
-                <Bell size={18} className="text-amber-600" />
+                <Bell size={18} className="text-amber-600 transition-transform duration-200 group-hover:rotate-12" />
                 {pendingTransfers.length > 0 && (
                   <span className="absolute -top-1.5 -right-1.5 w-2.5 h-2.5 bg-rose-500 rounded-full border-2 border-white" />
                 )}
               </div>
               <span>طلبات معلقة</span>
               {pendingTransfers.length > 0 && (
-                <span className="bg-rose-600 text-white text-[11px] px-2 py-0.5 rounded-full font-black animate-pulse shadow-xs">
+                <span className="bg-rose-600 text-white text-[11px] px-2 py-0.5 rounded-full font-black shadow-xs tabular-nums-clean">
                   {pendingTransfers.length}
                 </span>
               )}
-            </button>
+            </motion.button>
 
-            <button 
+            <motion.button 
+              whileHover={{ y: -2, scale: 1.02 }}
+              whileTap={{ scale: 0.96 }}
               onClick={() => {
                 setUser(null);
                 setSelectedCategory(null);
@@ -5777,27 +5719,52 @@ function App() {
                 setShowAssignmentsForm(false);
                 setShowPendingTransfersModal(false);
               }}
-              className="bg-white border border-red-200 hover:bg-red-50 text-red-600 px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm transition-all font-bold text-sm cursor-pointer"
+              className="glass-surface border border-red-200/90 hover:bg-red-50/95 hover:border-red-300 text-red-600 px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm hover:shadow-md hover:shadow-red-500/10 transition-all font-bold text-sm cursor-pointer"
             >
               تسجيل الخروج
-            </button>
+            </motion.button>
           </div>
-          <div className="bg-white border-2 border-blue-500 rounded-2xl md:rounded-3xl px-2 sm:px-6 md:px-10 py-2 shadow-md shadow-blue-900/5 w-full flex flex-row justify-center items-center overflow-hidden relative">
-            <div className="flex justify-center items-center min-w-0">
+          <motion.div 
+            initial={{ opacity: 0, scale: 0.985 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.48, delay: 0.06, ease: smoothEase }}
+            className="glass-surface-strong banner-sheen border-2 border-blue-500/85 rounded-2xl md:rounded-3xl px-2 sm:px-6 md:px-10 py-2 shadow-[0_14px_38px_-14px_rgba(37,99,235,0.22)] w-full flex flex-row justify-center items-center overflow-hidden relative"
+          >
+            <div aria-hidden="true" className="pointer-events-none absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-blue-500 via-sky-400 to-indigo-500 gradient-flow-bar opacity-80" />
+            <div className="flex justify-center items-center min-w-0 relative z-10">
               {user.role === 'admin' ? (
-                <img src="/1000099843-removebg-preview.png" alt="التنمية المتكاملة" className="h-16 sm:h-24 md:h-36 lg:h-48 xl:h-[22rem] w-auto object-contain flex-shrink-0 -my-2 sm:-my-4 md:-my-6" />
+                <motion.img 
+                  initial={{ opacity: 0, scale: 0.92 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.5, ease: smoothEase }}
+                  src="/1000099843-removebg-preview.png" 
+                  alt="التنمية المتكاملة" 
+                  className="h-16 sm:h-24 md:h-36 lg:h-48 xl:h-[22rem] w-auto object-contain flex-shrink-0 -my-2 sm:-my-4 md:-my-6 drop-shadow-sm" 
+                />
               ) : (
-                <img src={COMPLEX_LOGOS[user?.complex || ''] || '/1000099845-removebg-preview.png'} alt={user?.complex || ''} className="h-16 sm:h-24 md:h-36 lg:h-48 xl:h-[22rem] w-auto object-contain flex-shrink-0 -my-2 sm:-my-4 md:-my-6" />
+                <motion.img 
+                  initial={{ opacity: 0, scale: 0.92 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.5, ease: smoothEase }}
+                  src={COMPLEX_LOGOS[user?.complex || ''] || '/1000099845-removebg-preview.png'} 
+                  alt={user?.complex || ''} 
+                  className="h-16 sm:h-24 md:h-36 lg:h-48 xl:h-[22rem] w-auto object-contain flex-shrink-0 -my-2 sm:-my-4 md:-my-6 drop-shadow-sm" 
+                />
               )}
             </div>
-          </div>
-        </header>
+          </motion.div>
+        </motion.header>
 
         {/* مساحة العمل */}
         <main className="flex-1 flex flex-col w-full space-y-8">
           
           {/* لوحة الاختيارات (الفلاتر) */}
-          <div className="bg-white p-4 md:p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col md:flex-row items-end gap-4 w-full">
+          <motion.div 
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.42, delay: 0.1, ease: smoothEase }}
+            className="glass-surface-strong pro-surface-card p-4 md:p-6 rounded-2xl shadow-[0_10px_30px_-14px_rgba(30,58,138,0.14)] border border-blue-100/90 flex flex-col md:flex-row items-end gap-4 w-full"
+          >
             
             {/* العام الدراسي */}
             <div className="flex-1 w-full">
@@ -5808,8 +5775,10 @@ function App() {
               <select 
                 value={academicYear}
                 onChange={(e) => setAcademicYear(e.target.value)}
-                className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all cursor-pointer text-slate-700"
+                className="w-full p-2.5 bg-slate-50/90 border border-slate-200 rounded-xl focus:ring-4 focus:ring-blue-500/15 focus:border-blue-500 focus:bg-white outline-none transition-all duration-200 cursor-pointer text-slate-700 font-medium"
               >
+                <option value="2024/2025">2024/2025</option>
+                <option value="2025/2026">2025/2026</option>
                 <option value="2026/2027">2026/2027</option>
                 <option value="2027/2028">2027/2028</option>
                 <option value="2028/2029">2028/2029</option>
@@ -5827,7 +5796,7 @@ function App() {
                 value={complexName}
                 onChange={(e) => setComplexName(e.target.value)}
                 disabled={user.role !== 'admin'}
-                className={`w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all text-slate-700 ${user.role !== 'admin' ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
+                className={`w-full p-2.5 bg-slate-50/90 border border-slate-200 rounded-xl focus:ring-4 focus:ring-blue-500/15 focus:border-blue-500 focus:bg-white outline-none transition-all duration-200 text-slate-700 font-medium ${user.role !== 'admin' ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {user.role === 'admin' && <option value="كل المجمعات">كل المجمعات</option>}
                 {COMPLEXES_LIST.map(c => <option key={c} value={c}>{c}</option>)}
@@ -5836,19 +5805,21 @@ function App() {
 
             {/* زر الحفظ */}
             <div className="w-full md:w-auto flex flex-col gap-2">
-              <button 
+              <motion.button 
+                whileHover={{ y: -2, scale: 1.03 }}
+                whileTap={{ scale: 0.96 }}
                 onClick={handleSave}
-                className="w-full flex items-center justify-center gap-2 px-8 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl transition-all shadow-md hover:shadow-lg active:scale-95"
+                className="btn-shimmer w-full flex items-center justify-center gap-2 px-8 py-3 bg-gradient-to-l from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold rounded-xl transition-all shadow-md shadow-blue-600/20 hover:shadow-lg hover:shadow-blue-600/30 cursor-pointer"
               >
                 OK
-              </button>
+              </motion.button>
               {Object.keys(modifiedSheets).length > 0 && (
                 <button 
                   onClick={async () => {
                     try {
                       // جلب الملف الأصلي
                       
-      let arrayBuffer = await loadExcelFromFirestore();
+      let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear);
       if (!arrayBuffer) {
         const response = await fetch('/data.xlsx');
         arrayBuffer = await response.arrayBuffer();
@@ -5899,7 +5870,7 @@ function App() {
                       showToast("حدث خطأ أثناء التصدير.", 'error');
                     }
                   }}
-                  className="w-full flex items-center justify-center gap-2 px-8 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-all shadow-md hover:shadow-lg active:scale-95"
+                  className="btn-shimmer w-full flex items-center justify-center gap-2 px-8 py-3 bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold rounded-xl transition-all shadow-md shadow-emerald-600/20 hover:shadow-lg hover:shadow-emerald-600/30 active:scale-95 cursor-pointer"
                 >
                   <Save size={18} />
                   تصدير إكسيل
@@ -5907,7 +5878,7 @@ function App() {
               )}
             </div>
 
-          </div>
+          </motion.div>
 
           {/* منطقة العرض بعد الحفظ (اللوحة الرئيسية) */}
           {savedData && !activeSheet && (
@@ -5919,290 +5890,392 @@ function App() {
             >
               
               {/* البيانات المختارة (فوق البطاقات) */}
-              <motion.div variants={itemVariants} className="w-full flex flex-col items-center justify-center bg-white rounded-2xl shadow-sm border border-blue-100 p-8 mb-8">
-                {savedData.complex === 'كل المجمعات' ? (
-                  <img 
-                    src="/1000099843-removebg-preview.png" 
-                    alt="التنمية المتكاملة" 
-                    className="h-28 md:h-44 w-auto object-contain mb-6 drop-shadow-sm" 
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={`${savedData.complex}_${savedData.year}`}
+                  variants={complexBannerVariants}
+                  initial="hidden"
+                  animate="show"
+                  exit="exit"
+                  className="w-full flex flex-col items-center justify-center glass-surface-strong banner-sheen pro-surface-card rounded-3xl shadow-[0_14px_40px_-16px_rgba(30,64,175,0.16)] border border-blue-100/90 p-8 mb-8 relative overflow-hidden"
+                >
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 rounded-full"
+                    style={{
+                      background:
+                        'radial-gradient(circle, rgba(59,130,246,0.14) 0%, rgba(56,189,248,0.08) 42%, transparent 72%)',
+                    }}
                   />
-                ) : (
-                  <img 
-                    src={COMPLEX_LOGOS[savedData.complex] || '/1000099845-removebg-preview.png'} 
-                    alt={savedData.complex} 
-                    className="h-28 md:h-44 w-auto object-contain mb-6 drop-shadow-sm" 
-                  />
-                )}
-                <h2 className="text-3xl md:text-5xl font-extrabold text-blue-950 mb-4 text-center">
-                  {savedData.complex}
-                </h2>
-                <div className="flex flex-wrap gap-4 items-center justify-center">
-                  <div className="inline-flex items-center justify-center bg-blue-100 text-blue-800 px-6 py-2 rounded-full text-lg md:text-xl font-bold shadow-sm border border-blue-200">
-                    العام الدراسي: {savedData.year}
+                  {savedData.complex === 'كل المجمعات' ? (
+                    <motion.img 
+                      initial={{ opacity: 0, scale: 0.9 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                      src="/1000099843-removebg-preview.png" 
+                      alt="التنمية المتكاملة" 
+                      className="h-28 md:h-44 w-auto object-contain mb-6 drop-shadow-md logo-float relative z-10" 
+                    />
+                  ) : (
+                    <motion.img 
+                      initial={{ opacity: 0, scale: 0.9 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                      src={COMPLEX_LOGOS[savedData.complex] || '/1000099845-removebg-preview.png'} 
+                      alt={savedData.complex} 
+                      className="h-28 md:h-44 w-auto object-contain mb-6 drop-shadow-md logo-float relative z-10" 
+                    />
+                  )}
+                  <h2 className="text-3xl md:text-5xl font-extrabold bg-gradient-to-l from-blue-950 via-blue-800 to-indigo-900 bg-clip-text text-transparent mb-4 text-center relative z-10">
+                    {savedData.complex}
+                  </h2>
+                  <div className="flex flex-wrap gap-4 items-center justify-center relative z-10">
+                    <div className="inline-flex items-center justify-center gap-2 bg-blue-50/90 text-blue-800 px-6 py-2 rounded-full text-lg md:text-xl font-bold shadow-xs border border-blue-200/80 tabular-nums-clean">
+                      <Calendar size={18} className="text-blue-600" />
+                      <span>العام الدراسي: {savedData.year}</span>
+                    </div>
                   </div>
-                </div>
-              </motion.div>
+                </motion.div>
+              </AnimatePresence>
 
               {/* عرض الفئات والبطاقات لكافة المجمعات */}
               <>
                 {/* أزرار اختيار الفئة (بيانات أو تقارير) */}
                   <div className="flex flex-row justify-center gap-4 md:gap-6 mb-8 w-full max-w-2xl mx-auto">
-                    <button
-                      onClick={() => setSelectedCategory(prev => prev === 'بيانات' ? null : 'بيانات')}
-                      className={`flex-1 py-4 md:py-6 rounded-2xl font-bold text-xl md:text-2xl shadow-md transition-all duration-300 flex flex-col items-center justify-center gap-3 ${
-                        selectedCategory === 'بيانات'
-                          ? 'bg-blue-600 text-white border-2 border-blue-700 scale-105 shadow-lg'
-                          : 'bg-white text-blue-700 border-2 border-slate-200 hover:bg-blue-50 hover:-translate-y-1'
-                      }`}
-                    >
-                      <LayoutGrid size={36} className={selectedCategory === 'بيانات' ? 'animate-bounce' : ''} />
-                      بيانات
-                    </button>
-                    <button
-                      onClick={() => setSelectedCategory(prev => prev === 'تقارير' ? null : 'تقارير')}
-                      className={`flex-1 py-4 md:py-6 rounded-2xl font-bold text-xl md:text-2xl shadow-md transition-all duration-300 flex flex-col items-center justify-center gap-3 ${
-                        selectedCategory === 'تقارير'
-                          ? 'bg-blue-600 text-white border-2 border-blue-700 scale-105 shadow-lg'
-                          : 'bg-white text-blue-700 border-2 border-slate-200 hover:bg-blue-50 hover:-translate-y-1'
-                      }`}
-                    >
-                      <PieChart size={36} className={selectedCategory === 'تقارير' ? 'animate-bounce' : ''} />
-                      تقارير
-                    </button>
+                    {(['بيانات', 'تقارير'] as const).map((category) => {
+                      const isActive = selectedCategory === category;
+                      const IconComp = category === 'بيانات' ? LayoutGrid : PieChart;
+                      return (
+                        <motion.button
+                          key={category}
+                          type="button"
+                          onClick={() => setSelectedCategory(prev => prev === category ? null : category)}
+                          whileHover={{ y: -5, scale: isActive ? 1.035 : 1.025 }}
+                          whileTap={{ scale: 0.965 }}
+                          transition={{ type: 'spring', stiffness: 410, damping: 24 }}
+                          className={`group relative flex-1 py-5 md:py-6 rounded-2xl font-extrabold text-xl md:text-2xl shadow-md flex flex-col items-center justify-center gap-3 overflow-hidden cursor-pointer border-2 transition-all duration-200 ${
+                            isActive
+                              ? 'card-sheen-light text-white border-blue-600 shadow-xl shadow-blue-600/25'
+                              : 'card-sheen-hover glass-surface-strong text-blue-800 border-slate-200/90 hover:border-blue-400 hover:shadow-xl hover:shadow-blue-500/15'
+                          }`}
+                        >
+                          {isActive && (
+                            <motion.div
+                              layoutId="activeCategoryGlow"
+                              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+                              className="absolute inset-0 bg-gradient-to-br from-blue-600 via-blue-500 to-indigo-600"
+                            />
+                          )}
+                          <motion.div
+                            animate={isActive ? { scale: 1.14, rotate: category === 'بيانات' ? 6 : -6 } : { scale: 1, rotate: 0 }}
+                            transition={{ type: 'spring', stiffness: 320, damping: 18 }}
+                            className={`icon-orbital-ring relative z-10 p-2.5 rounded-2xl transition-colors duration-200 ${
+                              isActive ? 'bg-white/15 text-white' : 'bg-blue-50/90 text-blue-600 group-hover:bg-blue-600 group-hover:text-white'
+                            }`}
+                          >
+                            <IconComp size={34} />
+                          </motion.div>
+                          <span className="relative z-10">{category}</span>
+                          <span
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute bottom-0 inset-x-6 h-[3px] rounded-full origin-center transition-transform duration-300 ${
+                              isActive
+                                ? 'scale-x-100 bg-white/80'
+                                : 'scale-x-0 group-hover:scale-x-100 bg-gradient-to-r from-blue-500 via-sky-400 to-indigo-500'
+                            }`}
+                          />
+                        </motion.button>
+                      );
+                    })}
                   </div>
 
-                  {selectedCategory ? (
-                    <div className="w-full max-w-2xl mx-auto mb-6 relative">
-                      <input
-                        type="text"
-                        placeholder={`ابحث في ${selectedCategory === 'بيانات' ? 'بطاقات البيانات' : 'التقارير'}...`}
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        className="w-full px-5 py-4 pl-12 rounded-2xl border-2 border-slate-200 bg-white text-slate-800 focus:outline-none focus:border-blue-500 shadow-sm transition-colors text-right"
-                        dir="rtl"
-                      />
-                      <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={24} />
-                    </div>
-                  ) : (
-                    <div className="text-center py-6 px-4 text-slate-500 font-medium bg-blue-50/60 rounded-2xl border border-blue-100 max-w-xl mx-auto mb-8">
-                      <p className="text-base md:text-lg">اضغط على زر <span className="font-bold text-blue-700">«بيانات»</span> أو <span className="font-bold text-blue-700">«تقارير»</span> لعرض البطاقات</p>
-                    </div>
-                  )}
+                  <AnimatePresence mode="wait">
+                    {selectedCategory ? (
+                      <motion.div
+                        key="search-bar"
+                        initial={{ opacity: 0, y: -10, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                        transition={{ duration: 0.22, ease: smoothEase }}
+                        className="w-full max-w-2xl mx-auto mb-6 relative group"
+                      >
+                        <input
+                          type="text"
+                          placeholder={`ابحث في ${selectedCategory === 'بيانات' ? 'بطاقات البيانات' : 'التقارير'}...`}
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          className="w-full px-5 py-4 pl-12 rounded-2xl border-2 border-slate-200/90 glass-surface-strong text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/15 shadow-sm transition-all duration-200 text-right font-medium"
+                          dir="rtl"
+                        />
+                        <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-600 transition-colors" size={24} />
+                      </motion.div>
+                    ) : (
+                      <motion.div
+                        key="select-hint"
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: 0.22, ease: smoothEase }}
+                        className="text-center py-6 px-4 text-slate-600 font-medium glass-surface rounded-2xl border border-blue-200/70 max-w-xl mx-auto mb-8 shadow-xs"
+                      >
+                        <p className="text-base md:text-lg">اضغط على زر <span className="font-bold text-blue-700">«بيانات»</span> أو <span className="font-bold text-blue-700">«تقارير»</span> لعرض البطاقات</p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
                   {/* القوائم المربعة - أفقية (البيضاء فوق والزرقاء تحت) */}
                   <div className="flex flex-col gap-6 md:gap-8 w-full mb-12">
-                    
-                    {/* صف البطاقات البيضاء */}
-                    {selectedCategory === 'بيانات' && (
-                      <motion.div 
-                        variants={containerVariants}
-                        initial="hidden"
-                        animate="show"
-                        className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3 md:gap-4 lg:gap-5 w-full"
-                      >
-                        {whiteCards.filter(card => arabicIncludes(card.name, searchQuery)).map((card, idx) => (
-                          <motion.button 
-                            onClick={() => {
-                              if (card.name === 'بيانات الكادر التعليمي' || card.name === 'بيانات المعلمين') {
-                                setActiveSheet(null);
-                                setShowTeacherForm(true);
-                              } else if (card.name === 'بيانات الكادر الإداري' || card.name === 'ادارة المجمع' || card.name === 'إدارة المجمع') {
-                                setActiveSheet(null);
-                                setShowAdminForm(true);
-                              } else if (card.name === 'الخدمات المساندة' || card.sheetName === 'الخدمات المساندة') {
-                                setActiveSheet(null);
-                                setShowSupportForm(true);
-                              } else if (card.name === 'إحصاء الفصول والطلاب' || card.name === 'إحصاء الطلاب' || card.sheetName === 'إحصاء الطلاب' || card.name === 'الطلاب والفصول') {
-                                setActiveSheet(null);
-                                setShowClassStatsForm(true);
-                              } else if (
-                                card.name === 'بطاقة الاسنادات' || 
-                                card.name === 'بطاقة الإسنادات' || 
-                                card.name === 'الاسنادات' || 
-                                card.name === 'الإسنادات' || 
-                                card.sheetName === 'الاسنادات' ||
-                                card.name.includes('اسناد') ||
-                                card.name.includes('إسناد') ||
-                                card.sheetName.includes('اسناد') ||
-                                card.sheetName.includes('إسناد')
-                              ) {
-                                setActiveSheet(null);
-                                setShowTeacherForm(false);
-                                setShowAdminForm(false);
-                                setShowSupportForm(false);
-                                setShowClassStatsForm(false);
-                                setShowAssignmentsForm(true);
-                              } else {
-                                loadSheetData(card.name, card.sheetName);
-                              }
-                            }}
-                            variants={itemVariants}
-                            key={idx}
-                            className="flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 bg-white rounded-2xl border border-slate-200 shadow-sm hover:shadow-xl hover:shadow-blue-500/15 hover:border-blue-300 hover:-translate-y-2 hover:scale-[1.02] transition-all duration-300 group aspect-square text-center w-full relative z-10"
-                          >
-                            <div className="p-2 lg:p-3 bg-slate-50 text-blue-600 rounded-xl lg:rounded-2xl group-hover:bg-blue-600 group-hover:text-white transition-colors duration-300 shadow-inner">
-                              <card.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-90 drop-shadow-sm" />
-                            </div>
-                            <span className="text-xs lg:text-sm font-bold text-slate-700 leading-snug group-hover:text-blue-700 px-1">
-                              {card.name}
-                            </span>
-                          </motion.button>
-                        ))}
-                      </motion.div>
-                    )}
-
-                    {/* صف البطاقات الزرقاء */}
-                    {selectedCategory === 'تقارير' && (
-                      <div className="w-full">
-                        {activeReportCategory && (
-                          <div className="mb-6 flex justify-start">
-                            <button
-                              onClick={() => setActiveReportCategory(null)}
-                              className="flex items-center gap-2 px-4 py-2 bg-white text-slate-700 rounded-xl border border-slate-200 shadow-sm hover:bg-slate-50 transition-colors font-bold group"
-                            >
-                              <ArrowRight size={20} className="group-hover:-translate-x-1 transition-transform" />
-                              <span>رجوع للتقارير الرئيسية</span>
-                            </button>
-                          </div>
-                        )}
+                    <AnimatePresence mode="wait">
+                      {/* صف البطاقات البيضاء */}
+                      {selectedCategory === 'بيانات' && (
                         <motion.div 
-                          variants={containerVariants}
+                          key="white-cards-grid"
+                          variants={cardGridContainerVariants}
                           initial="hidden"
                           animate="show"
-                          key={activeReportCategory || 'main'}
+                          exit="exit"
                           className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3 md:gap-4 lg:gap-5 w-full"
                         >
-                          {!activeReportCategory ? (
-                            blueCards.filter(card => {
-                              if (arabicIncludes(card.name, searchQuery)) return true;
-                              const subCards = reportSubCards[card.name];
-                              if (subCards && subCards.some(sub => arabicIncludes(sub.name, searchQuery))) return true;
-                              return false;
-                            }).map((card, idx) => (
-                              <motion.button 
-                                key={idx}
-                                onClick={() => {
-                                  if (reportSubCards[card.name]) {
-                                    setActiveReportCategory(card.name);
-                                  } else {
-                                    loadSheetData(card.name, card.sheetName);
-                                  }
-                                }}
-                                variants={itemVariants}
-                                className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 ${card.bgClass} rounded-2xl border ${card.borderClass} shadow-md transition-all duration-300 group aspect-square text-center w-full relative z-10 ${card.hoverClass}`}
-                              >
-                                <div className={`p-2 lg:p-3 bg-white/20 text-white rounded-xl lg:rounded-2xl backdrop-blur-sm group-hover:bg-white ${card.iconHoverText} transition-colors duration-300 shadow-inner`}>
-                                  <card.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-100 drop-shadow-sm" />
-                                </div>
-                                <span className="text-xs lg:text-sm font-bold text-white leading-snug px-1">
-                                  {card.name}
-                                </span>
-                              </motion.button>
-                            ))
-                          ) : (
-                            reportSubCards[activeReportCategory]?.filter(subCard => arabicIncludes(subCard.name, searchQuery)).map((subCard, idx) => {
-                              const parentCard = blueCards.find(c => c.name === activeReportCategory);
-                              const bgClass = parentCard?.bgClass || 'bg-blue-600';
-                              const borderClass = parentCard?.borderClass || 'border-blue-700';
-                              const hoverClass = parentCard?.hoverClass || 'hover:-translate-y-2';
-                              const iconHoverText = parentCard?.iconHoverText || 'group-hover:text-blue-600';
-
-                              return (
-                                <motion.button 
-                                  key={idx}
-                                  onClick={() => {
-                                    if (
-                                      subCard.name === 'بطاقة الاسنادات' || 
-                                      subCard.name === 'بطاقة الإسنادات' || 
-                                      subCard.name === 'الاسنادات' || 
-                                      subCard.name === 'الإسنادات' || 
-                                      subCard.sheetName === 'الاسنادات' ||
-                                      subCard.name.includes('اسناد') ||
-                                      subCard.name.includes('إسناد') ||
-                                      subCard.sheetName.includes('اسناد') ||
-                                      subCard.sheetName.includes('إسناد')
-                                    ) {
-                                      setActiveSheet(null);
-                                      setShowTeacherForm(false);
-                                      setShowAdminForm(false);
-                                      setShowSupportForm(false);
-                                      setShowClassStatsForm(false);
-                                      setShowAssignmentsForm(true);
-                                    } else {
-                                      loadSheetData(subCard.name, subCard.sheetName);
-                                    }
-                                  }}
-                                  variants={itemVariants}
-                                  className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 ${bgClass} rounded-2xl border ${borderClass} shadow-md transition-all duration-300 group aspect-square text-center w-full relative z-10 ${hoverClass}`}
-                                >
-                                  <div className={`p-2 lg:p-3 bg-white/20 text-white rounded-xl lg:rounded-2xl backdrop-blur-sm group-hover:bg-white ${iconHoverText} transition-colors duration-300 shadow-inner`}>
-                                    <subCard.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-100 drop-shadow-sm" />
-                                  </div>
-                                  <span className="text-xs lg:text-sm font-bold text-white leading-snug px-1">
-                                    {subCard.name}
-                                  </span>
-                                </motion.button>
-                              );
-                            })
-                          )}
+                          {whiteCards.filter(card => arabicIncludes(card.name, searchQuery)).map((card, idx) => (
+                            <SpotlightCard 
+                              key={card.name || idx}
+                              spotlightTone="blue"
+                              onClick={() => {
+                                if (card.name === 'بيانات الكادر التعليمي' || card.name === 'بيانات المعلمين') {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(true);
+                                } else if (card.name === 'بيانات الكادر الإداري' || card.name === 'ادارة المجمع' || card.name === 'إدارة المجمع') {
+                                  setActiveSheet(null);
+                                  setShowAdminForm(true);
+                                } else if (card.name === 'الخدمات المساندة' || card.sheetName === 'الخدمات المساندة') {
+                                  setActiveSheet(null);
+                                  setShowSupportForm(true);
+                                } else if (card.name === 'إحصاء الفصول والطلاب' || card.name === 'إحصاء الطلاب' || card.sheetName === 'إحصاء الطلاب' || card.name === 'الطلاب والفصول') {
+                                  setActiveSheet(null);
+                                  setShowClassStatsForm(true);
+                                } else if (
+                                  card.name === 'بطاقة الاسنادات' || 
+                                  card.name === 'بطاقة الإسنادات' || 
+                                  card.name === 'الاسنادات' || 
+                                  card.name === 'الإسنادات' || 
+                                  card.sheetName === 'الاسنادات' ||
+                                  card.name.includes('اسناد') ||
+                                  card.name.includes('إسناد') ||
+                                  card.sheetName.includes('اسناد') ||
+                                  card.sheetName.includes('إسناد')
+                                ) {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(false);
+                                  setShowAdminForm(false);
+                                  setShowSupportForm(false);
+                                  setShowClassStatsForm(false);
+                                  setShowAssignmentsForm(true);
+                                } else {
+                                  loadSheetData(card.name, card.sheetName);
+                                }
+                              }}
+                              className="flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 glass-surface-strong rounded-2xl border border-slate-200/90 shadow-sm hover:shadow-[0_22px_42px_-14px_rgba(37,99,235,0.32)] hover:border-blue-400/90 transition-shadow duration-300 group aspect-square text-center w-full z-10"
+                            >
+                              <div className="icon-orbital-ring p-2.5 lg:p-3 bg-gradient-to-br from-blue-50 to-slate-100 text-blue-600 rounded-xl lg:rounded-2xl group-hover:from-blue-600 group-hover:to-indigo-600 group-hover:text-white group-hover:scale-112 group-hover:-rotate-3 group-hover:shadow-lg group-hover:shadow-blue-500/30 transition-all duration-300 shadow-inner relative z-10">
+                                <card.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-95 drop-shadow-sm transition-transform duration-300 group-hover:scale-105" />
+                              </div>
+                              <span className="text-xs lg:text-sm font-bold text-slate-700 leading-snug group-hover:text-blue-700 px-1 transition-all duration-200 group-hover:-translate-y-0.5 relative z-10">
+                                {card.name}
+                              </span>
+                            </SpotlightCard>
+                          ))}
                         </motion.div>
-                      </div>
-                    )}
+                      )}
+
+                      {/* صف البطاقات الزرقاء */}
+                      {selectedCategory === 'تقارير' && (
+                        <motion.div
+                          key="reports-wrapper"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="w-full"
+                        >
+                          <AnimatePresence>
+                            {activeReportCategory && (
+                              <motion.div
+                                initial={{ opacity: 0, x: 16 }}
+                                animate={{ opacity: 1, x: 0 }}
+                                exit={{ opacity: 0, x: 12 }}
+                                transition={{ duration: 0.22, ease: smoothEase }}
+                                className="mb-6 flex justify-start"
+                              >
+                                <motion.button
+                                  whileHover={{ x: 3, scale: 1.02 }}
+                                  whileTap={{ scale: 0.97 }}
+                                  onClick={() => setActiveReportCategory(null)}
+                                  className="flex items-center gap-2 px-4 py-2.5 glass-surface-strong text-slate-700 rounded-xl border border-slate-200/90 shadow-sm hover:shadow-md hover:border-blue-300 hover:text-blue-700 transition-all font-bold group cursor-pointer"
+                                >
+                                  <ArrowRight size={20} className="group-hover:translate-x-1 transition-transform" />
+                                  <span>رجوع للتقارير الرئيسية</span>
+                                </motion.button>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                          <AnimatePresence mode="wait">
+                            <motion.div 
+                              variants={cardGridContainerVariants}
+                              initial="hidden"
+                              animate="show"
+                              exit="exit"
+                              key={activeReportCategory || 'main'}
+                              className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3 md:gap-4 lg:gap-5 w-full"
+                            >
+                              {!activeReportCategory ? (
+                                blueCards.filter(card => {
+                                  if (arabicIncludes(card.name, searchQuery)) return true;
+                                  const subCards = reportSubCards[card.name];
+                                  if (subCards && subCards.some(sub => arabicIncludes(sub.name, searchQuery))) return true;
+                                  return false;
+                                }).map((card, idx) => (
+                                  <SpotlightCard 
+                                    key={card.name || idx}
+                                    spotlightTone="light"
+                                    hasSubCards={Boolean(reportSubCards[card.name])}
+                                    onClick={() => {
+                                      if (reportSubCards[card.name]) {
+                                        setActiveReportCategory(card.name);
+                                      } else {
+                                        loadSheetData(card.name, card.sheetName);
+                                      }
+                                    }}
+                                    className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 ${card.bgClass} rounded-2xl border ${card.borderClass} shadow-md hover:shadow-2xl transition-shadow duration-300 group aspect-square text-center w-full z-10`}
+                                  >
+                                    <div className={`icon-orbital-ring p-2.5 lg:p-3 bg-white/20 text-white rounded-xl lg:rounded-2xl backdrop-blur-sm group-hover:bg-white ${card.iconHoverText} group-hover:scale-112 group-hover:rotate-3 group-hover:shadow-lg transition-all duration-300 shadow-inner relative z-10`}>
+                                      <card.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-100 drop-shadow-sm transition-transform duration-300 group-hover:scale-105" />
+                                    </div>
+                                    <span className="text-xs lg:text-sm font-bold text-white leading-snug px-1 transition-transform duration-200 group-hover:-translate-y-0.5 relative z-10 drop-shadow-xs">
+                                      {card.name}
+                                    </span>
+                                  </SpotlightCard>
+                                ))
+                              ) : (
+                                reportSubCards[activeReportCategory]?.filter(subCard => arabicIncludes(subCard.name, searchQuery)).map((subCard, idx) => {
+                                  const parentCard = blueCards.find(c => c.name === activeReportCategory);
+                                  const bgClass = parentCard?.bgClass || 'bg-blue-600';
+                                  const borderClass = parentCard?.borderClass || 'border-blue-700';
+                                  const iconHoverText = parentCard?.iconHoverText || 'group-hover:text-blue-600';
+
+                                  return (
+                                    <SpotlightCard 
+                                      key={subCard.name || idx}
+                                      spotlightTone="light"
+                                      onClick={() => {
+                                        if (
+                                          subCard.name === 'بطاقة الاسنادات' || 
+                                          subCard.name === 'بطاقة الإسنادات' || 
+                                          subCard.name === 'الاسنادات' || 
+                                          subCard.name === 'الإسنادات' || 
+                                          subCard.sheetName === 'الاسنادات' ||
+                                          subCard.name.includes('اسناد') ||
+                                          subCard.name.includes('إسناد') ||
+                                          subCard.sheetName.includes('اسناد') ||
+                                          subCard.sheetName.includes('إسناد')
+                                        ) {
+                                          setActiveSheet(null);
+                                          setShowTeacherForm(false);
+                                          setShowAdminForm(false);
+                                          setShowSupportForm(false);
+                                          setShowClassStatsForm(false);
+                                          setShowAssignmentsForm(true);
+                                        } else {
+                                          loadSheetData(subCard.name, subCard.sheetName);
+                                        }
+                                      }}
+                                      className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 ${bgClass} rounded-2xl border ${borderClass} shadow-md hover:shadow-2xl transition-shadow duration-300 group aspect-square text-center w-full z-10`}
+                                    >
+                                      <div className={`icon-orbital-ring p-2.5 lg:p-3 bg-white/20 text-white rounded-xl lg:rounded-2xl backdrop-blur-sm group-hover:bg-white ${iconHoverText} group-hover:scale-112 group-hover:rotate-3 group-hover:shadow-lg transition-all duration-300 shadow-inner relative z-10`}>
+                                        <subCard.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-100 drop-shadow-sm transition-transform duration-300 group-hover:scale-105" />
+                                      </div>
+                                      <span className="text-xs lg:text-sm font-bold text-white leading-snug px-1 transition-transform duration-200 group-hover:-translate-y-0.5 relative z-10 drop-shadow-xs">
+                                        {subCard.name}
+                                      </span>
+                                    </SpotlightCard>
+                                  );
+                                })
+                              )}
+                            </motion.div>
+                          </AnimatePresence>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
                 </>
 
             </motion.div>
           )}
 
-          {/* شاشة بطاقة بيانات الكادر التعليمي (شاشة طولية للإدخال والحفظ مع إخفاء الجداول والبيانات القديمة تماماً) */}
-          {showTeacherForm && (
-            <TeacherFormScreen
-              onBack={() => setShowTeacherForm(false)}
-              academicYear={academicYear}
-              complexName={user?.complex || complexName}
-              isAdmin={user?.role === 'admin'}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-[9999] bg-white/90 flex items-center justify-center" dir="rtl">
+                <div className="flex flex-col items-center gap-3">
+                  <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" />
+                  <span className="text-sm font-bold text-slate-700">جاري تحميل الشاشة...</span>
+                </div>
+              </div>
+            }
+          >
+            {/* شاشة بطاقة بيانات الكادر التعليمي (شاشة طولية للإدخال والحفظ مع إخفاء الجداول والبيانات القديمة تماماً) */}
+            {showTeacherForm && (
+              <TeacherFormScreen
+                key={`teacher_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowTeacherForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
 
-          {/* شاشة بطاقة بيانات الكادر الإداري (شاشة منبثقة للإدخال والحفظ مع إخفاء البيانات القديمة وخاصة بالكادر الإداري فقط) */}
-          {showAdminForm && (
-            <AdminFormScreen
-              onBack={() => setShowAdminForm(false)}
-              academicYear={academicYear}
-              complexName={user?.complex || complexName}
-              isAdmin={user?.role === 'admin'}
-            />
-          )}
+            {/* شاشة بطاقة بيانات الكادر الإداري (شاشة منبثقة للإدخال والحفظ مع إخفاء البيانات القديمة وخاصة بالكادر الإداري فقط) */}
+            {showAdminForm && (
+              <AdminFormScreen
+                key={`admin_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowAdminForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
 
-          {/* شاشة بطاقة بيانات الخدمات المساندة (شاشة منبثقة للإدخال والحفظ مع إخفاء البيانات القديمة وخاصة بالخدمات المساندة فقط) */}
-          {showSupportForm && (
-            <SupportFormScreen
-              onBack={() => setShowSupportForm(false)}
-              academicYear={academicYear}
-              complexName={user?.complex || complexName}
-              isAdmin={user?.role === 'admin'}
-            />
-          )}
+            {/* شاشة بطاقة بيانات الخدمات المساندة (شاشة منبثقة للإدخال والحفظ مع إخفاء البيانات القديمة وخاصة بالخدمات المساندة فقط) */}
+            {showSupportForm && (
+              <SupportFormScreen
+                key={`support_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowSupportForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
 
-          {/* شاشة بطاقة إحصاء الفصول والطلاب (شاشة منبثقة للإدخال والحفظ وتحديث البيانات) */}
-          {showClassStatsForm && (
-            <ClassStatsFormScreen
-              onBack={() => setShowClassStatsForm(false)}
-              academicYear={academicYear}
-              complexName={user?.complex || complexName}
-              isAdmin={user?.role === 'admin'}
-            />
-          )}
+            {/* شاشة بطاقة إحصاء الفصول والطلاب (شاشة منبثقة للإدخال والحفظ وتحديث البيانات) */}
+            {showClassStatsForm && (
+              <ClassStatsFormScreen
+                key={`stats_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowClassStatsForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
 
-          {/* شاشة بطاقة الإسنادات وتوزيع عدد الحصص اليومية */}
-          {showAssignmentsForm && (
-            <AssignmentsScreen
-              onBack={() => setShowAssignmentsForm(false)}
-              academicYear={academicYear}
-              complexName={user?.complex || complexName}
-              isAdmin={user?.role === 'admin'}
-            />
-          )}
+            {/* شاشة بطاقة الإسنادات وتوزيع عدد الحصص اليومية */}
+            {showAssignmentsForm && (
+              <AssignmentsScreen
+                key={`assign_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowAssignmentsForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
+          </Suspense>
 
           {/* نافذة استعراض والموافقة على طلبات النقل المعلقة */}
           {showPendingTransfersModal && (
@@ -6218,12 +6291,17 @@ function App() {
           )}
 
           {/* منطقة عرض جدول الإكسيل - شاشة كاملة تأخذ كامل طول وعرض الموقع */}
-          {activeSheet && typeof document !== 'undefined' && createPortal(
-            <motion.div 
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="fixed inset-0 z-[9999] bg-slate-100 flex flex-col w-screen h-screen overflow-hidden p-1 sm:p-2 m-0 rounded-none overscroll-contain"
-            >
+          {typeof document !== 'undefined' && createPortal(
+            <AnimatePresence>
+              {activeSheet && (
+                <motion.div
+                  key={activeSheet.title}
+                  initial={{ opacity: 0, y: 18, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 12, scale: 0.985 }}
+                  transition={{ duration: 0.24, ease: smoothEase }}
+                  className="fixed inset-0 z-[9999] bg-slate-100 flex flex-col w-screen h-screen overflow-hidden p-1 sm:p-2 m-0 rounded-none overscroll-contain"
+                >
               <div className="flex flex-col lg:flex-row justify-between items-center mb-3 gap-3 bg-white p-3.5 md:p-4 rounded-xl border border-slate-200 shadow-sm shrink-0">
                 <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
                   <div className="flex items-center gap-3">
@@ -6563,7 +6641,9 @@ function App() {
               )}
 
               {renderTable()}
-            </motion.div>,
+              </motion.div>
+              )}
+            </AnimatePresence>,
             document.body
           )}
 
@@ -6572,26 +6652,35 @@ function App() {
       </div>
 
       {/* إشعار عائم Toast */}
-      {toastMessage && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[10000] animate-in fade-in slide-in-from-bottom-4 duration-200">
-          <div className={`px-4 py-2.5 rounded-2xl shadow-2xl border flex items-center gap-2.5 text-xs sm:text-sm font-bold backdrop-blur-md ${
-            toastMessage.type === 'success'
-              ? 'bg-emerald-600 text-white border-emerald-500 shadow-emerald-600/30'
-              : toastMessage.type === 'error'
-              ? 'bg-rose-600 text-white border-rose-500 shadow-rose-600/30'
-              : 'bg-slate-900 text-white border-slate-700 shadow-black/30'
-          }`}>
-            <span>{toastMessage.text}</span>
-            <button
-              type="button"
-              onClick={() => setToastMessage(null)}
-              className="p-1 hover:bg-white/20 rounded-lg transition-colors cursor-pointer mr-1"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        </div>
-      )}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            key={toastMessage.text}
+            initial={{ opacity: 0, y: 24, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 18, scale: 0.94 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[10000]"
+          >
+            <div className={`px-5 py-3 rounded-2xl shadow-2xl border flex items-center gap-2.5 text-xs sm:text-sm font-bold backdrop-blur-md ${
+              toastMessage.type === 'success'
+                ? 'bg-emerald-600/95 text-white border-emerald-400/60 shadow-emerald-600/35'
+                : toastMessage.type === 'error'
+                ? 'bg-rose-600/95 text-white border-rose-400/60 shadow-rose-600/35'
+                : 'bg-slate-900/95 text-white border-slate-700 shadow-black/35'
+            }`}>
+              <span>{toastMessage.text}</span>
+              <button
+                type="button"
+                onClick={() => setToastMessage(null)}
+                className="p-1 hover:bg-white/20 rounded-lg transition-colors cursor-pointer mr-1"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* التذييل */}
       <footer className="mt-12 text-center text-slate-500 text-sm space-y-1 pb-4">

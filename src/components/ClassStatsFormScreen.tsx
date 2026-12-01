@@ -11,7 +11,9 @@ import {
   saveClassStatsToFirestore, 
   getClassStatsFromFirestore, 
   deleteClassStatsFromFirestore,
-  updateClassStatsInFirestore
+  updateClassStatsInFirestore,
+  matchesAcademicYear,
+  getYearScopedStorageKey
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { OptionManagerModal } from './OptionManagerModal';
@@ -311,31 +313,42 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onBack, recordToDelete]);
 
-  // جلب السجلات المخزنة من فايربيس والتخزين المحلي
+  const yearStorageKey = getYearScopedStorageKey(STORAGE_KEY, academicYear);
+
+  const readYearLocalRecords = (): LoadedClassStats[] => {
+    const rawLocal = safeGetStorage(yearStorageKey);
+    if (!rawLocal) return [];
+    try {
+      const parsed = JSON.parse(rawLocal);
+      return Array.isArray(parsed)
+        ? parsed.filter((r: LoadedClassStats) => r && matchesAcademicYear(r.academicYear, academicYear))
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  // جلب السجلات المخزنة من فايربيس والتخزين المحلي للعام الدراسي المحدد فقط
   const fetchAllRecords = async () => {
     try {
-      const rawLocal = safeGetStorage(STORAGE_KEY);
-      let localList: LoadedClassStats[] = [];
-      if (rawLocal) {
-        try {
-          localList = JSON.parse(rawLocal);
-        } catch {
-          localList = [];
-        }
-      }
+      const localList = readYearLocalRecords();
 
       try {
         const fsRecords = await getClassStatsFromFirestore();
         const map = new Map<string, LoadedClassStats>();
         
         localList.forEach(r => {
-          const key = r.id || `${r.section}_${r.stage}_${r.grade}_${r.secondaryTrack || ''}`;
-          map.set(key, r);
+          if (r && matchesAcademicYear(r.academicYear, academicYear)) {
+            const key = r.id || `${r.section}_${r.stage}_${r.grade}_${r.secondaryTrack || ''}`;
+            map.set(key, r);
+          }
         });
 
         fsRecords.forEach(r => {
-          const key = r.id || `${r.section}_${r.stage}_${r.grade}_${r.secondaryTrack || ''}`;
-          map.set(key, { ...r, source: 'firestore' });
+          if (r && matchesAcademicYear(r.academicYear, academicYear)) {
+            const key = r.id || `${r.section}_${r.stage}_${r.grade}_${r.secondaryTrack || ''}`;
+            map.set(key, { ...r, source: 'firestore' });
+          }
         });
 
         const merged = Array.from(map.values());
@@ -343,7 +356,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
           ? merged
           : merged.filter(r => r.complexName === complexName || (!r.complexName && complexName === 'دار القلم'));
         setAllRecords(filtered);
-        safeSetStorage(STORAGE_KEY, JSON.stringify(merged));
+        safeSetStorage(yearStorageKey, JSON.stringify(merged));
       } catch (err) {
         console.warn('Firestore fallback to local storage for class stats:', err);
         const filteredLocal = (complexName === 'كل المجمعات')
@@ -358,7 +371,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
 
   useEffect(() => {
     fetchAllRecords();
-  }, []);
+  }, [academicYear, complexName]);
 
   // نتائج البحث مع معالجة كافة الفروق الإملائية
   const searchResults = useMemo(() => {
@@ -567,7 +580,9 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
 
     const updatedList = [fullSaved, ...allRecords];
     setAllRecords(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalRecords();
+    const updatedYearCache = [fullSaved, ...yearCached.filter(r => r.id !== fullSaved.id)];
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     // تفريغ حقول الأعداد لتكون جاهزة وفارغة لإدخال الصف التالي
     setSaudiCount('');
@@ -608,8 +623,8 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     }
 
     const updatedData: ClassStatsRecord = {
-      complexName,
-      academicYear,
+      complexName: selectedRecord.complexName || complexName,
+      academicYear: selectedRecord.academicYear || academicYear,
       track: track.trim(),
       section: section.trim(),
       stage: stage.trim(),
@@ -652,7 +667,11 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     );
 
     setAllRecords(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalRecords();
+    const updatedYearCache = yearCached.some(r => r.id === selectedRecord.id)
+      ? yearCached.map(r => r.id === selectedRecord.id ? updatedLoadedRecord : r)
+      : [updatedLoadedRecord, ...yearCached];
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     // تفريغ الحقول بعد التحديث
     handleResetForm();
@@ -677,7 +696,9 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
 
     const updatedList = allRecords.filter(r => r.id !== recordToDelete.id);
     setAllRecords(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalRecords();
+    const updatedYearCache = yearCached.filter(r => r.id !== recordToDelete.id);
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     if (selectedRecord && selectedRecord.id === recordToDelete.id) {
       handleResetForm();
@@ -691,12 +712,12 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
   };
 
   const modalContent = (
-    <div className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" dir="rtl">
+    <div className="screen-enter fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" dir="rtl">
       
       {/* نافذة تأكيد الحذف */}
       {recordToDelete && (
-        <div className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
-          <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-slate-200 text-center space-y-4 animate-in fade-in zoom-in-95 overscroll-contain">
+        <div className="modal-backdrop-enter fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
+          <div className="modal-panel-enter bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-slate-200 text-center space-y-4 overscroll-contain">
             <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto shadow-inner">
               <Trash2 size={24} />
             </div>
@@ -898,27 +919,39 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
             )}
 
             {/* بطاقات الإحصاء السريع بالأعلى */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-              <div className="bg-slate-50 border border-slate-200 p-2 rounded-xl">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+              <div
+                style={{ '--stagger-idx': 0 } as React.CSSProperties}
+                className="pro-kpi-card card-sheen-hover bg-gradient-to-br from-slate-50 to-white border border-slate-200/90 hover:border-slate-300 p-2.5 rounded-xl shadow-2xs"
+              >
                 <span className="text-[10px] text-slate-500 font-bold block">إجمالي الفصول المسجلة</span>
-                <span className="text-base sm:text-lg font-black text-slate-800">{overallStats.totalClasses} فصل</span>
+                <span className="text-base sm:text-lg font-black text-slate-800 tabular-nums-clean">{overallStats.totalClasses} فصل</span>
               </div>
-              <div className="bg-emerald-50 border border-emerald-200 p-2 rounded-xl">
+              <div
+                style={{ '--stagger-idx': 1 } as React.CSSProperties}
+                className="pro-kpi-card card-sheen-hover bg-gradient-to-br from-emerald-50 to-white border border-emerald-200/90 hover:border-emerald-300 p-2.5 rounded-xl shadow-2xs"
+              >
                 <span className="text-[10px] text-emerald-700 font-bold block">إجمالي الطلاب المسجلين</span>
-                <span className="text-base sm:text-lg font-black text-emerald-800">{overallStats.totalStudents} طالب</span>
+                <span className="text-base sm:text-lg font-black text-emerald-800 tabular-nums-clean">{overallStats.totalStudents} طالب</span>
               </div>
-              <div className="bg-blue-50 border border-blue-200 p-2 rounded-xl">
+              <div
+                style={{ '--stagger-idx': 2 } as React.CSSProperties}
+                className="pro-kpi-card card-sheen-hover bg-gradient-to-br from-blue-50 to-white border border-blue-200/90 hover:border-blue-300 p-2.5 rounded-xl shadow-2xs"
+              >
                 <span className="text-[10px] text-blue-700 font-bold block">سعوديون / غير سعوديين</span>
-                <span className="text-xs sm:text-sm font-black text-blue-900">{overallStats.totalSaudi} / {overallStats.totalNonSaudi}</span>
+                <span className="text-xs sm:text-sm font-black text-blue-900 tabular-nums-clean">{overallStats.totalSaudi} / {overallStats.totalNonSaudi}</span>
               </div>
-              <div className="bg-purple-50 border border-purple-200 p-2 rounded-xl">
+              <div
+                style={{ '--stagger-idx': 3 } as React.CSSProperties}
+                className="pro-kpi-card card-sheen-hover bg-gradient-to-br from-purple-50 to-white border border-purple-200/90 hover:border-purple-300 p-2.5 rounded-xl shadow-2xs"
+              >
                 <span className="text-[10px] text-purple-700 font-bold block">بنين / بنات</span>
-                <span className="text-xs sm:text-sm font-black text-purple-900">{overallStats.totalBoys} / {overallStats.totalGirls}</span>
+                <span className="text-xs sm:text-sm font-black text-purple-900 tabular-nums-clean">{overallStats.totalBoys} / {overallStats.totalGirls}</span>
               </div>
             </div>
 
             {/* النموذج الرئيسي */}
-            <form onSubmit={handleSave} className="bg-slate-50/80 p-3.5 sm:p-4 rounded-2xl border border-slate-200 space-y-3.5">
+            <form onSubmit={handleSave} className="pro-surface-card bg-slate-50/80 p-3.5 sm:p-4 rounded-2xl border border-slate-200 space-y-3.5">
               
               <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
                 <div className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-slate-800">
@@ -1277,7 +1310,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
                       type="button"
                       onClick={handleUpdate}
                       disabled={isSaving}
-                      className="flex items-center gap-1.5 px-6 py-2 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold transition-all shadow-md shadow-amber-600/20 cursor-pointer"
+                      className="btn-shimmer flex items-center gap-1.5 px-6 py-2 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold transition-all shadow-md shadow-amber-600/20 cursor-pointer"
                     >
                       <Save size={15} />
                       <span>{isSaving ? 'جاري التحديث...' : 'تحديث بيانات الصف'}</span>
@@ -1295,7 +1328,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
                     <button
                       type="submit"
                       disabled={isSaving}
-                      className="flex items-center gap-1.5 px-6 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold transition-all shadow-md shadow-emerald-600/20 cursor-pointer"
+                      className="btn-shimmer flex items-center gap-1.5 px-6 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold transition-all shadow-md shadow-emerald-600/20 cursor-pointer"
                     >
                       <Save size={15} />
                       <span>{isSaving ? 'جاري الحفظ...' : 'حفظ بيانات الصف والفصول'}</span>
@@ -1306,7 +1339,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
             </form>
 
             {/* جدول وسجل البيانات المسجلة بالكامل مع صلاحية التحديث والحذف الفوري */}
-            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
               <div className="p-3 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <School size={16} className="text-emerald-700" />

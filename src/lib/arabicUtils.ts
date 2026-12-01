@@ -49,3 +49,12 @@ export const arabicIncludes = (target: string | null | undefined, query: string 
 export const arabicEquals = (a: string | null | undefined, b: string | null | undefined): boolean => {
   return normalizeArabic(a) === normalizeArabic(b);
 };
+
+/**
+ * تحويل أي نص أو أرقام تحتوي على أرقام عربية هندية (٠-٩) إلى أرقام إنجليزية (0-9)
+ */
+export const toEnglishDigits = (text: string | number | null | undefined): string => {
+  if (text === null || text === undefined) return '';
+  return String(text).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString());
+};
+

@@ -83,11 +83,11 @@ export const PendingTransfersModal: React.FC<PendingTransfersModalProps> = ({
   };
 
   const modalContent = (
-    <div className="fixed inset-0 z-[10000] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in overscroll-contain" dir="rtl">
-      <div className="bg-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 overscroll-contain">
+    <div className="modal-backdrop-enter fixed inset-0 z-[10000] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overscroll-contain" dir="rtl">
+      <div className="modal-panel-enter bg-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] overscroll-contain">
         
         {/* شريط العنوان */}
-        <div className="bg-white border-b border-slate-200 px-5 sm:px-6 py-4 flex items-center justify-between shrink-0">
+        <div className="bg-gradient-to-l from-amber-50/60 via-white to-white border-b border-slate-200 px-5 sm:px-6 py-4 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <div className="relative p-2.5 bg-amber-50 text-amber-600 rounded-2xl border border-amber-200 shadow-inner">
               <Bell size={22} />
@@ -98,7 +98,7 @@ export const PendingTransfersModal: React.FC<PendingTransfersModalProps> = ({
             <div>
               <h2 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
                 <span>طلبات النقل المعلقة</span>
-                <span className="text-xs bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full border border-amber-200">
+                <span className="text-xs bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full border border-amber-200 tabular-nums-clean">
                   {pendingRequests.length} طلب
                 </span>
               </h2>
@@ -111,7 +111,7 @@ export const PendingTransfersModal: React.FC<PendingTransfersModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
+            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 hover:rotate-90 rounded-xl transition-all duration-200 cursor-pointer"
           >
             <X size={20} />
           </button>
@@ -149,7 +149,7 @@ export const PendingTransfersModal: React.FC<PendingTransfersModalProps> = ({
               return (
                 <div 
                   key={req.id || `${req.employeeName}_${req.requestDate}`}
-                  className="bg-white border-2 border-slate-200 hover:border-amber-300 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-all space-y-3"
+                  className="pro-list-card card-sheen-hover bg-white border-2 border-slate-200 hover:border-amber-300 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div>
@@ -209,7 +209,7 @@ export const PendingTransfersModal: React.FC<PendingTransfersModalProps> = ({
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleApprove(req)}
-                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs sm:text-sm shadow-sm transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                      className="btn-shimmer px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs sm:text-sm shadow-sm transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                     >
                       <Check size={15} />
                       <span>{isBusy ? 'جاري المعالجة...' : 'موافقة على النقل'}</span>

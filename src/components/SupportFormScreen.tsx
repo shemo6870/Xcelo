@@ -11,7 +11,9 @@ import {
   saveSupportStaffToFirestore, 
   getSupportStaffFromFirestore, 
   deleteSupportStaffFromFirestore,
-  updateSupportStaffInFirestore
+  updateSupportStaffInFirestore,
+  matchesAcademicYear,
+  getYearScopedStorageKey
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { DatePickerField } from './DatePickerField';
@@ -288,32 +290,39 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onBack, staffToDelete]);
 
-  // جلب البيانات: فقط وحصرياً ما يتم تسجيله جديداً في الخدمات المساندة
+  const yearStorageKey = getYearScopedStorageKey(STORAGE_KEY, academicYear);
+
+  const readYearLocalStaff = (): LoadedSupportStaff[] => {
+    const rawLocal = safeGetStorage(yearStorageKey);
+    if (!rawLocal) return [];
+    try {
+      const parsed = JSON.parse(rawLocal);
+      return Array.isArray(parsed)
+        ? parsed.filter((s: LoadedSupportStaff) => s && matchesAcademicYear(s.academicYear, academicYear))
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  // جلب البيانات: فقط وحصرياً للعام الدراسي المحدد في الخدمات المساندة
   const fetchAllStaff = async () => {
     try {
-      const rawLocal = safeGetStorage(STORAGE_KEY);
-      let localList: LoadedSupportStaff[] = [];
-      if (rawLocal) {
-        try {
-          localList = JSON.parse(rawLocal);
-        } catch {
-          localList = [];
-        }
-      }
+      const localList = readYearLocalStaff();
 
       try {
         const fsStaff = await getSupportStaffFromFirestore();
         const map = new Map<string, LoadedSupportStaff>();
         
         localList.forEach(s => {
-          if (s) {
+          if (s && matchesAcademicYear(s.academicYear, academicYear)) {
             const key = s.id || (s.jobNum ? s.jobNum : `${s.name}_${s.nationalId || ''}`);
             map.set(key, s);
           }
         });
 
         fsStaff.forEach(s => {
-          if (s) {
+          if (s && matchesAcademicYear(s.academicYear, academicYear)) {
             const key = s.id || (s.jobNum ? s.jobNum : `${s.name}_${s.nationalId || ''}`);
             map.set(key, { ...s, source: 'firestore' });
           }
@@ -324,7 +333,7 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
           ? merged
           : merged.filter(s => s.complexName === complexName || (!s.complexName && complexName === 'دار القلم'));
         setAllStaff(filtered);
-        safeSetStorage(STORAGE_KEY, JSON.stringify(merged));
+        safeSetStorage(yearStorageKey, JSON.stringify(merged));
       } catch (err) {
         console.warn('Firestore fallback to local storage for support staff:', err);
         const filteredLocal = (complexName === 'كل المجمعات')
@@ -339,7 +348,7 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
 
   useEffect(() => {
     fetchAllStaff();
-  }, []);
+  }, [academicYear, complexName]);
 
   // نتائج البحث المفلترة بالاسم أو الرقم الوظيفي حصراً في الخدمات المساندة مع مراعاة كافة الفروق الإملائية
   const searchResults = React.useMemo(() => {
@@ -463,7 +472,9 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
 
     const updatedList = [newStaff, ...allStaff.filter(s => s.id !== newStaff.id && (s.jobNum ? s.jobNum !== newStaff.jobNum : s.name !== newStaff.name))];
     setAllStaff(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalStaff();
+    const updatedYearCache = [newStaff, ...yearCached.filter(s => s.id !== newStaff.id && (s.jobNum ? s.jobNum !== newStaff.jobNum : s.name !== newStaff.name))];
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     // عند الحفظ: تفريغ النموذج ويبقى زر الحفظ فقط دون ظهور تعديل أو حذف
     handleResetForm();
@@ -536,7 +547,11 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
     );
 
     setAllStaff(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalStaff();
+    const updatedYearCache = yearCached.some(s => s.id === selectedStaff.id || (selectedStaff.jobNum && s.jobNum === selectedStaff.jobNum))
+      ? yearCached.map(s => (s.id === selectedStaff.id || (selectedStaff.jobNum && s.jobNum === selectedStaff.jobNum)) ? updatedLoadedStaff : s)
+      : [updatedLoadedStaff, ...yearCached];
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     handleResetForm();
     setIsSaving(false);
@@ -567,7 +582,9 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
     );
 
     setAllStaff(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalStaff();
+    const updatedYearCache = yearCached.filter(s => s.id !== target.id && (!target.jobNum || s.jobNum !== target.jobNum));
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     if (selectedStaff && (selectedStaff.id === target.id || selectedStaff.jobNum === target.jobNum)) {
       handleResetForm();
@@ -581,13 +598,13 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
 
   const modalContent = (
     <div 
-      className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
+      className="screen-enter fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
       dir="rtl"
     >
       {/* نافذة تأكيد الحذف المنبثقة والآمنة داخلياً */}
       {staffToDelete && (
-        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
-          <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-slate-200 text-center space-y-4 animate-in fade-in zoom-in-95 overscroll-contain">
+        <div className="modal-backdrop-enter fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
+          <div className="modal-panel-enter bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-slate-200 text-center space-y-4 overscroll-contain">
             <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto shadow-inner">
               <Trash2 size={24} />
             </div>
@@ -718,7 +735,7 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
                     searchResults.map(staff => (
                       <div
                         key={staff.id || staff.jobNum}
-                        className="p-2.5 sm:p-3 hover:bg-teal-50/70 border-b border-slate-100 last:border-b-0 transition-colors flex items-center justify-between"
+                        className="pro-list-card card-sheen-hover p-2.5 sm:p-3 hover:bg-teal-50/70 border-b border-slate-100 last:border-b-0 transition-colors flex items-center justify-between"
                       >
                         {/* يظهر الاسم فقط */}
                         <div className="text-sm sm:text-base font-black text-slate-900">
@@ -1107,7 +1124,7 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
                   <button
                     type="submit"
                     disabled={isSaving}
-                    className="flex items-center gap-1.5 px-5 py-2 bg-teal-600 hover:bg-teal-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-teal-500/25 transition-all text-xs sm:text-sm cursor-pointer"
+                    className="btn-shimmer flex items-center gap-1.5 px-5 py-2 bg-teal-600 hover:bg-teal-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-teal-500/25 transition-all text-xs sm:text-sm cursor-pointer"
                   >
                     <Edit3 size={15} />
                     <span>{isSaving ? 'جاري التعديل...' : 'تعديل وحفظ التغييرات'}</span>
@@ -1127,7 +1144,7 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="flex items-center gap-1.5 px-8 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-emerald-500/25 transition-all text-sm cursor-pointer"
+                  className="btn-shimmer flex items-center gap-1.5 px-8 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-emerald-500/25 transition-all text-sm cursor-pointer"
                 >
                   <Save size={16} />
                   <span>{isSaving ? 'جاري الحفظ...' : 'حفظ بيانات الموظف'}</span>

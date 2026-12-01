@@ -140,6 +140,12 @@ export const DEFAULT_CLASS_COUNTS = [
   '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'
 ];
 
+// خيارات الفصول (الشعب) في شاشة العلاقات التدريسية
+export const DEFAULT_CLASSROOMS = [
+  'فصل 1', 'فصل 2', 'فصل 3', 'فصل 4', 'فصل 5',
+  'فصل 6', 'فصل 7', 'فصل 8', 'فصل 9', 'فصل 10'
+];
+
 // 3. المراحل (موحدة في جميع البطاقات بدون إدارة المجمع)
 export const DEFAULT_TEACHER_STAGES = DEFAULT_UNIFIED_STAGES;
 export const DEFAULT_ADMIN_STAGES = DEFAULT_UNIFIED_STAGES;
@@ -418,12 +424,20 @@ export const fetchCustomOptionsFromFirestore = async (key: string, fallback: str
   return loadCustomOptions(key, fallback);
 };
 
-// مزامنة نصاب المعلم تلقائياً بين العلاقات التدريسية وبطاقة بيانات الكادر التعليمي
+// مزامنة نصاب المعلم تلقائياً بين العلاقات التدريسية وبطاقة بيانات الكادر التعليمي (مخصص لكل عام دراسي)
 export const SYNCED_TEACHER_QUOTAS_KEY = 'synced_teacher_quotas_map_v1';
 
-export const getSyncedTeacherQuotasMap = (): Record<string, string> => {
+const getSyncedQuotasKeyForYear = (academicYear?: string): string => {
+  const cleanYear = (academicYear || '2026/2027').trim();
+  if (!cleanYear || cleanYear === '2026/2027') {
+    return SYNCED_TEACHER_QUOTAS_KEY;
+  }
+  return `${SYNCED_TEACHER_QUOTAS_KEY}_${cleanYear.replace(/\//g, '-')}`;
+};
+
+export const getSyncedTeacherQuotasMap = (academicYear?: string): Record<string, string> => {
   try {
-    const raw = localStorage.getItem(SYNCED_TEACHER_QUOTAS_KEY);
+    const raw = localStorage.getItem(getSyncedQuotasKeyForYear(academicYear));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
@@ -434,13 +448,18 @@ export const getSyncedTeacherQuotasMap = (): Record<string, string> => {
   return {};
 };
 
-export const saveSyncedTeacherQuotaLocal = (teacherName: string, quota: string | number): void => {
+export const saveSyncedTeacherQuotaLocal = (
+  teacherName: string,
+  quota: string | number,
+  academicYear?: string
+): void => {
   const cleanName = (teacherName || '').trim();
   if (!cleanName) return;
   try {
-    const current = getSyncedTeacherQuotasMap();
+    const key = getSyncedQuotasKeyForYear(academicYear);
+    const current = getSyncedTeacherQuotasMap(academicYear);
     current[cleanName] = String(quota);
-    localStorage.setItem(SYNCED_TEACHER_QUOTAS_KEY, JSON.stringify(current));
+    localStorage.setItem(key, JSON.stringify(current));
   } catch {}
 };
 

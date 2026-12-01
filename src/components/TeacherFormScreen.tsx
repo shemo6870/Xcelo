@@ -11,7 +11,9 @@ import {
   saveTeacherToFirestore, 
   getTeachersFromFirestore, 
   deleteTeacherFromFirestore,
-  updateTeacherInFirestore
+  updateTeacherInFirestore,
+  matchesAcademicYear,
+  getYearScopedStorageKey
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { DatePickerField } from './DatePickerField';
@@ -392,29 +394,38 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onBack, teacherToDelete]);
 
-  // جلب البيانات: فقط وحصرياً ما يتم تسجيله من جديد
+  const yearStorageKey = getYearScopedStorageKey(STORAGE_KEY, academicYear);
+
+  const readYearLocalTeachers = (): LoadedTeacher[] => {
+    const rawLocal = safeGetStorage(yearStorageKey);
+    if (!rawLocal) return [];
+    try {
+      const parsed = JSON.parse(rawLocal);
+      return Array.isArray(parsed)
+        ? parsed.filter((t: LoadedTeacher) => t && matchesAcademicYear(t.academicYear, academicYear))
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  // جلب البيانات: فقط وحصرياً للعام الدراسي المحدد
   const fetchAllTeachers = async () => {
     try {
-      const rawLocal = safeGetStorage(STORAGE_KEY);
-      let localList: LoadedTeacher[] = [];
-      if (rawLocal) {
-        try {
-          localList = JSON.parse(rawLocal);
-        } catch {
-          localList = [];
-        }
-      }
+      const localList = readYearLocalTeachers();
 
       try {
         const fsTeachers = await getTeachersFromFirestore();
         const map = new Map<string, LoadedTeacher>();
         
         localList.forEach(t => {
-          if (t && t.jobNum) map.set(t.jobNum, t);
+          if (t && t.jobNum && matchesAcademicYear(t.academicYear, academicYear)) {
+            map.set(t.jobNum, t);
+          }
         });
 
         fsTeachers.forEach(t => {
-          if (t && t.jobNum) {
+          if (t && t.jobNum && matchesAcademicYear(t.academicYear, academicYear)) {
             map.set(t.jobNum, { ...t, source: 'firestore' });
           }
         });
@@ -424,7 +435,7 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
           ? merged
           : merged.filter(t => t.complexName === complexName || (!t.complexName && complexName === 'دار القلم'));
         setAllTeachers(filtered);
-        safeSetStorage(STORAGE_KEY, JSON.stringify(merged));
+        safeSetStorage(yearStorageKey, JSON.stringify(merged));
       } catch (err) {
         console.warn('Firestore fallback to local storage:', err);
         const filteredLocal = (complexName === 'كل المجمعات')
@@ -439,7 +450,7 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
 
   useEffect(() => {
     fetchAllTeachers();
-  }, []);
+  }, [academicYear, complexName]);
 
   // نتائج البحث المفلترة بالاسم أو الرقم الوظيفي مع مراعاة كافة الفروق الإملائية
   const searchResults = React.useMemo(() => {
@@ -469,7 +480,7 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
     setJobTitle(teacher.jobTitle || jobOptions[0] || 'معلم');
     setNationalId(teacher.nationalId || '');
     setPhone(teacher.phone || '');
-    const syncedQuotas = getSyncedTeacherQuotasMap();
+    const syncedQuotas = getSyncedTeacherQuotasMap(academicYear);
     const autoQuota = syncedQuotas[(teacher.name || '').trim()] || teacher.quota || '';
     setQuota(String(autoQuota));
     setQualification(teacher.qualification || 'بكالوريوس');
@@ -587,7 +598,9 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
 
     const updatedList = [newTeacher, ...allTeachers.filter(t => t.jobNum !== newTeacher.jobNum)];
     setAllTeachers(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalTeachers();
+    const updatedYearCache = [newTeacher, ...yearCached.filter(t => t.jobNum !== newTeacher.jobNum)];
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     // عند الحفظ: تفريغ النموذج ويبقى زر الحفظ فقط دون ظهور تعديل أو حذف
     handleResetForm();
@@ -666,7 +679,11 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
     );
 
     setAllTeachers(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalTeachers();
+    const updatedYearCache = yearCached.some(t => t.id === selectedTeacher.id || t.jobNum === selectedTeacher.jobNum)
+      ? yearCached.map(t => (t.id === selectedTeacher.id || t.jobNum === selectedTeacher.jobNum) ? updatedLoadedTeacher : t)
+      : [updatedLoadedTeacher, ...yearCached];
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     handleResetForm();
     setIsSaving(false);
@@ -697,7 +714,9 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
     );
 
     setAllTeachers(updatedList);
-    safeSetStorage(STORAGE_KEY, JSON.stringify(updatedList));
+    const yearCached = readYearLocalTeachers();
+    const updatedYearCache = yearCached.filter(t => t.id !== target.id && t.jobNum !== target.jobNum);
+    safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     if (selectedTeacher && (selectedTeacher.id === target.id || selectedTeacher.jobNum === target.jobNum)) {
       handleResetForm();
@@ -711,13 +730,13 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
 
   const modalContent = (
     <div 
-      className="fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
+      className="screen-enter fixed inset-0 z-[9999] bg-white w-screen h-screen overflow-hidden flex flex-col overscroll-contain" 
       dir="rtl"
     >
       {/* نافذة تأكيد الحذف المنبثقة والآمنة داخلياً */}
       {teacherToDelete && (
-        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
-          <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-slate-200 text-center space-y-4 animate-in fade-in zoom-in-95 overscroll-contain">
+        <div className="modal-backdrop-enter fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
+          <div className="modal-panel-enter bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-slate-200 text-center space-y-4 overscroll-contain">
             <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto shadow-inner">
               <Trash2 size={24} />
             </div>
@@ -848,7 +867,7 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
                     searchResults.map(teacher => (
                       <div
                         key={teacher.id || teacher.jobNum}
-                        className="p-2.5 sm:p-3 hover:bg-blue-50/70 border-b border-slate-100 last:border-b-0 transition-colors flex items-center justify-between"
+                        className="pro-list-card card-sheen-hover p-2.5 sm:p-3 hover:bg-blue-50/70 border-b border-slate-100 last:border-b-0 transition-colors flex items-center justify-between"
                       >
                         {/* لا يظهر إلا الاسم فقط */}
                         <div className="text-sm sm:text-base font-black text-slate-900">
@@ -1287,7 +1306,7 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
                   <button
                     type="submit"
                     disabled={isSaving}
-                    className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-indigo-500/25 transition-all text-xs sm:text-sm cursor-pointer"
+                    className="btn-shimmer flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-indigo-500/25 transition-all text-xs sm:text-sm cursor-pointer"
                   >
                     <Edit3 size={15} />
                     <span>{isSaving ? 'جاري التعديل...' : 'تعديل وحفظ التغييرات'}</span>
@@ -1307,7 +1326,7 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="flex items-center gap-1.5 px-8 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-emerald-500/25 transition-all text-sm cursor-pointer"
+                  className="btn-shimmer flex items-center gap-1.5 px-8 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 text-white rounded-xl font-bold shadow-md hover:shadow-emerald-500/25 transition-all text-sm cursor-pointer"
                 >
                   <Save size={16} />
                   <span>{isSaving ? 'جاري الحفظ...' : 'حفظ بيانات المعلم'}</span>

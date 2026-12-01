@@ -9,12 +9,26 @@ export const getUsers = async () => {
   return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
 };
 
+let authWarmedUp = false;
+export const warmUpAuthConnection = () => {
+  if (authWarmedUp) return;
+  authWarmedUp = true;
+  // فتح قناة اتصال Firestore مبكراً في الخلفية أثناء كتابة البيانات لتسريع الدخول
+  getDoc(doc(db, 'users', '__warmup__')).catch(() => {});
+};
+
 export const loginUser = async (username: string, password: string): Promise<any> => {
-  const q = query(usersCol, where("username", "==", username), where("password", "==", password));
+  const cleanUser = username.trim();
+  const q = query(usersCol, where("username", "==", cleanUser));
   const snapshot = await getDocs(q);
   if (!snapshot.empty) {
-    const user = snapshot.docs[0].data();
-    return { success: true, ...user };
+    const matchedDoc = snapshot.docs.find((d) => {
+      const data = d.data();
+      return data.password === password || String(data.password || '') === password.trim();
+    });
+    if (matchedDoc) {
+      return { success: true, ...matchedDoc.data() };
+    }
   }
   return { success: false, error: 'اسم المستخدم أو كلمة المرور غير صحيحة' };
 };
@@ -64,8 +78,36 @@ export const deleteUser = async (username: string): Promise<any> => {
   return { success: true, message: 'تم حذف المستخدم بنجاح' };
 };
 
-// Excel File Management
-export const saveExcelToFirestore = async (arrayBuffer: ArrayBuffer): Promise<any> => {
+// Academic Year Scoping Helpers (all legacy/existing data without explicit academicYear belongs to 2026/2027)
+export const LEGACY_DEFAULT_ACADEMIC_YEAR = '2026/2027';
+
+export const matchesAcademicYear = (recordYear: string | undefined, selectedYear?: string): boolean => {
+  const cleanSelected = (selectedYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
+  const cleanRecord = (recordYear || '').trim();
+  if (!cleanRecord) {
+    return cleanSelected === LEGACY_DEFAULT_ACADEMIC_YEAR;
+  }
+  return cleanRecord === cleanSelected;
+};
+
+export const getYearScopedStorageKey = (baseKey: string, academicYear?: string): string => {
+  const cleanYear = (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
+  if (!cleanYear || cleanYear === LEGACY_DEFAULT_ACADEMIC_YEAR) {
+    return baseKey;
+  }
+  return `${baseKey}_${cleanYear.replace(/\//g, '-')}`;
+};
+
+const getExcelDocId = (academicYear?: string): string => {
+  const cleanYear = (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
+  if (!cleanYear || cleanYear === LEGACY_DEFAULT_ACADEMIC_YEAR) {
+    return 'data_xlsx';
+  }
+  return `data_xlsx_${cleanYear.replace(/\//g, '-')}`;
+};
+
+// Excel File Management (scoped per academic year)
+export const saveExcelToFirestore = async (arrayBuffer: ArrayBuffer, academicYear?: string): Promise<any> => {
   let binary = '';
   const bytes = new Uint8Array(arrayBuffer);
   const len = bytes.byteLength;
@@ -74,12 +116,16 @@ export const saveExcelToFirestore = async (arrayBuffer: ArrayBuffer): Promise<an
   }
   const base64String = btoa(binary);
   
-  await setDoc(doc(db, 'files', 'data_xlsx'), { content: base64String });
+  await setDoc(doc(db, 'files', getExcelDocId(academicYear)), {
+    content: base64String,
+    academicYear: (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim(),
+    updatedAt: new Date().toISOString()
+  });
   return { success: true };
 };
 
-export const loadExcelFromFirestore = async () => {
-  const fileDoc = await getDoc(doc(db, 'files', 'data_xlsx'));
+export const loadExcelFromFirestore = async (academicYear?: string) => {
+  const fileDoc = await getDoc(doc(db, 'files', getExcelDocId(academicYear)));
   if (fileDoc.exists()) {
     const base64String = fileDoc.data().content;
     const binaryString = atob(base64String);
@@ -532,11 +578,22 @@ export const getDailyTeacherRowsFromFirestore = async (
   }
 };
 
-export const getAllStaffTeachers = async (complexName?: string): Promise<TeacherRecord[]> => {
+export const getAllStaffTeachers = async (
+  complexName?: string,
+  academicYear?: string
+): Promise<TeacherRecord[]> => {
+  const targetYear = (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
+  const storageKey = getYearScopedStorageKey('registered_teachers_fresh_v1', targetYear);
+
   let localList: TeacherRecord[] = [];
   try {
-    const raw = localStorage.getItem('registered_teachers_fresh_v1');
-    if (raw) localList = JSON.parse(raw);
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        localList = parsed.filter(t => t && matchesAcademicYear(t.academicYear, targetYear));
+      }
+    }
   } catch {}
 
   try {
@@ -546,10 +603,12 @@ export const getAllStaffTeachers = async (complexName?: string): Promise<Teacher
       const key = (t.jobNum ? String(t.jobNum).trim() : '') || (t.name ? String(t.name).trim() : '');
       if (key) map.set(key, t);
     });
-    fsList.forEach(t => {
-      const key = (t.jobNum ? String(t.jobNum).trim() : '') || (t.name ? String(t.name).trim() : '');
-      if (key) map.set(key, { ...t, id: t.id });
-    });
+    fsList
+      .filter(t => t && matchesAcademicYear(t.academicYear, targetYear))
+      .forEach(t => {
+        const key = (t.jobNum ? String(t.jobNum).trim() : '') || (t.name ? String(t.name).trim() : '');
+        if (key) map.set(key, { ...t, id: t.id });
+      });
     const merged = Array.from(map.values());
     if (!complexName || complexName === 'كل المجمعات') {
       return merged;
@@ -560,6 +619,54 @@ export const getAllStaffTeachers = async (complexName?: string): Promise<Teacher
       return localList;
     }
     return localList.filter(t => !t.complexName || t.complexName === complexName || (complexName === 'دار القلم' && !t.complexName));
+  }
+};
+
+export const getAllClassStatsForYear = async (
+  complexName?: string,
+  academicYear?: string
+): Promise<ClassStatsRecord[]> => {
+  const targetYear = (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
+  const storageKey = getYearScopedStorageKey('registered_classes_stats_v1', targetYear);
+
+  let localList: ClassStatsRecord[] = [];
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        localList = parsed.filter(r => r && matchesAcademicYear(r.academicYear, targetYear));
+      }
+    }
+  } catch {}
+
+  const makeKey = (r: ClassStatsRecord) =>
+    r.id || `${r.complexName || ''}_${r.track || ''}_${r.section || ''}_${r.stage || ''}_${r.grade || ''}_${r.secondaryTrack || ''}`;
+
+  try {
+    const fsList = await getClassStatsFromFirestore();
+    const map = new Map<string, ClassStatsRecord>();
+    localList.forEach(r => {
+      if (r && matchesAcademicYear(r.academicYear, targetYear)) {
+        map.set(makeKey(r), r);
+      }
+    });
+    fsList
+      .filter(r => r && matchesAcademicYear(r.academicYear, targetYear))
+      .forEach(r => {
+        map.set(makeKey(r), { ...r, id: r.id });
+      });
+
+    const merged = Array.from(map.values());
+    if (!complexName || complexName === 'كل المجمعات') {
+      return merged;
+    }
+    return merged.filter(r => r.complexName === complexName || (!r.complexName && complexName === 'دار القلم'));
+  } catch (err) {
+    if (!complexName || complexName === 'كل المجمعات') {
+      return localList;
+    }
+    return localList.filter(r => r.complexName === complexName || (!r.complexName && complexName === 'دار القلم'));
   }
 };
 
