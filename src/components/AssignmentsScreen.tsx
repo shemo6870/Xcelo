@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { ManagedSelectField } from './ManagedSelectField';
 import { OptionManagerModal } from './OptionManagerModal';
-import { toEnglishDigits } from '../lib/arabicUtils';
+import { normalizeArabic, toEnglishDigits } from '../lib/arabicUtils';
 import { 
   loadCustomOptions, 
   saveCustomOptions, 
@@ -962,6 +962,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
   // التبويب النشط تحت الخطوة 1 (الإعدادات العامة)
   const [activeSubTab, setActiveSubTab] = useState<string>('نصاب الحصص للمواد');
+  const [showPlanMismatchModal, setShowPlanMismatchModal] = useState<boolean>(false);
 
   // ==========================================
   // حالات شاشة نصاب الحصص للمواد (وفق طلب المستخدم مع دعم كامل لصلاحيات الأدمن)
@@ -1542,6 +1543,64 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     }
   });
 
+  // حالات حجز حصص لمادة (حجز حصة لمادة معينة بحيث لا تظهر المادة في هذه الحصة عند التوليد)
+  const [subjectBookingSection, setSubjectBookingSection] = useState<string>('بنين');
+  const [subjectBookingTrack, setSubjectBookingTrack] = useState<string>('مسار أهلي');
+  const [subjectBookingStage, setSubjectBookingStage] = useState<string>('ابتدائي');
+  const [subjectBookingGradesList, setSubjectBookingGradesList] = useState<string[]>(() => STAGE_GRADES_MAP['ابتدائي'] || []);
+  const [subjectBookingGrade, setSubjectBookingGrade] = useState<string>('الأول الابتدائي');
+  const [subjectBookingSubject, setSubjectBookingSubject] = useState<string>('');
+
+  const subjectBookingStorageKey = `subject_booking_locks_${complexName}_${academicYear}`;
+  const [subjectBookingLocks, setSubjectBookingLocks] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem(subjectBookingStorageKey);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(subjectBookingStorageKey, JSON.stringify(subjectBookingLocks));
+    } catch (e) {
+      console.warn('Failed to save subject booking locks:', e);
+    }
+  }, [subjectBookingLocks, subjectBookingStorageKey]);
+
+  useEffect(() => {
+    const grades = stageGradesMap[subjectBookingStage] || STAGE_GRADES_MAP[subjectBookingStage] || [];
+    setSubjectBookingGradesList(grades);
+    if (grades.length > 0 && !grades.includes(subjectBookingGrade)) {
+      setSubjectBookingGrade(grades[0]);
+    }
+  }, [subjectBookingStage, stageGradesMap]);
+
+  // حالات حجز حصص لمعلمين
+  const [teacherBookingSection, setTeacherBookingSection] = useState<string>('بنين');
+  const [teacherBookingTrack, setTeacherBookingTrack] = useState<string>('مسار أهلي');
+  const [teacherBookingStage, setTeacherBookingStage] = useState<string>('ابتدائي');
+  const [teacherBookingTeacherName, setTeacherBookingTeacherName] = useState<string>('');
+
+  const teacherBookingStorageKey = `teacher_booking_locks_${complexName}_${academicYear}`;
+  const [teacherBookingLocks, setTeacherBookingLocks] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem(teacherBookingStorageKey);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(teacherBookingStorageKey, JSON.stringify(teacherBookingLocks));
+    } catch (e) {
+      console.warn('Failed to save teacher booking locks:', e);
+    }
+  }, [teacherBookingLocks, teacherBookingStorageKey]);
+
   useEffect(() => {
     try {
       localStorage.setItem(groupLocksStorageKey, JSON.stringify(teacherGroupLocks));
@@ -1717,38 +1776,104 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   };
 
   const teacherMatchesTrack = (t: TeacherRecord, sys: string): boolean => {
-    const tTrack = (t.track || '').trim();
+    const normTrack = normalizeArabic(t.track);
     if (isSpecialEdSystem(sys)) {
-      return tTrack === 'تربية خاصة' || tTrack.includes('تربية خاصة');
+      return normTrack.includes('تربيه خاصه');
     }
-    return !(tTrack === 'تربية خاصة' || tTrack.includes('تربية خاصة'));
+    return !normTrack.includes('تربيه خاصه');
   };
 
-  const stageMatchesStaff = (staffStage: string | undefined, targetStage: string): boolean => {
-    const tStg = (staffStage || '').trim();
-    if (!tStg) return true;
-    if (targetStage === 'تمهيدي' || targetStage.includes('تمهيدي')) {
-      return tStg.includes('تمهيدي') || tStg.includes('رياض') || tStg.toLowerCase().includes('kg');
+  const teacherMatchesExactTrack = (t: TeacherRecord, sys: string): boolean => {
+    const normTrack = normalizeArabic(t.track);
+    const normSys = normalizeArabic(sys);
+    if (isSpecialEdSystem(sys)) {
+      return normTrack.includes('تربيه خاصه');
     }
-    return tStg === targetStage || tStg.includes(targetStage) || targetStage.includes(tStg);
+    if (normTrack.includes('تربيه خاصه')) return false;
+    if (!normTrack) return true;
+    const cleanTrack = normTrack.replace(/^مسار\s+/, '').trim();
+    const cleanSys = normSys.replace(/^مسار\s+/, '').trim();
+    if (!cleanTrack || !cleanSys) return true;
+    if (cleanSys.includes('اهلي') && (cleanTrack === 'عام' || cleanTrack.includes('تعليم عام'))) {
+      return true;
+    }
+    return cleanTrack === cleanSys || cleanTrack.includes(cleanSys) || cleanSys.includes(cleanTrack);
+  };
+
+  const stageMatchesStaff = (staffStage: string | undefined, targetStage: string, strictWhenEmpty = false): boolean => {
+    const normStaff = normalizeArabic(staffStage);
+    const normTarget = normalizeArabic(targetStage);
+    if (!normStaff) return !strictWhenEmpty;
+    if (!normTarget) return true;
+    if (normTarget.includes('تمهيدي') || normTarget.includes('رياض') || normTarget.includes('روضه') || normTarget.includes('kg')) {
+      return (
+        normStaff.includes('تمهيدي') ||
+        normStaff.includes('رياض') ||
+        normStaff.includes('روضه') ||
+        normStaff.includes('kg') ||
+        normStaff.includes('طفوله')
+      );
+    }
+    if (normTarget.includes('ابتداءي')) {
+      return (
+        normStaff.includes('ابتداءي') ||
+        normStaff.includes('صفوف اوليه') ||
+        normStaff.includes('صفوف عليا')
+      );
+    }
+    if (normTarget.includes('ثانوي')) {
+      return normStaff.includes('ثانوي') || normStaff.includes('تاهيلي');
+    }
+    return normStaff === normTarget || normStaff.includes(normTarget) || normTarget.includes(normStaff);
   };
 
   const sectionMatchesStaff = (staffSection: string | undefined, targetSection: string, staffStage?: string): boolean => {
-    const tSec = (staffSection || '').trim();
-    const tStg = (staffStage || '').trim();
-    if (targetSection === 'بنين') {
-      if (tStg.includes('بنات')) return false;
-      if (!tSec) return true;
-      return tSec === 'بنين' || tSec.includes('بنين');
+    const normSec = normalizeArabic(staffSection);
+    const normTarget = normalizeArabic(targetSection);
+    const normStg = normalizeArabic(staffStage);
+    if (normTarget === 'بنين') {
+      if (normStg.includes('بنات')) return false;
+      if (!normSec) return true;
+      return normSec === 'بنين' || normSec.includes('بنين');
     }
-    if (targetSection === 'بنات') {
-      if (tStg.includes('بنين')) return false;
-      if (!tSec) return true;
-      return tSec === 'بنات' || tSec.includes('بنات');
+    if (normTarget === 'بنات') {
+      if (normStg.includes('بنين')) return false;
+      if (!normSec) return true;
+      return normSec === 'بنات' || normSec.includes('بنات');
     }
-    if (!tSec) return false;
-    return tSec === targetSection || tSec.includes(targetSection);
+    if (!normSec) return false;
+    return normSec === normTarget || normSec.includes(normTarget);
   };
+
+  const teacherBookingFilteredTeachers = useMemo(() => {
+    const seen = new Set<string>();
+    const matchesStageAndSection = registeredStaff.filter(t => {
+      const name = (t.name || '').trim();
+      if (!name) return false;
+      const secMatches = sectionMatchesStaff(t.section, teacherBookingSection, t.stage);
+      const stgMatches = stageMatchesStaff(t.stage, teacherBookingStage, true);
+      const trkMatches = teacherMatchesTrack(t, teacherBookingTrack);
+      return secMatches && stgMatches && trkMatches;
+    });
+
+    // إذا كان هناك معلمون يطابقون المسار بدقة نعرضهم، وإلا نعرض معلمي نفس المرحلة والقسم غير التربية الخاصة
+    const exactTrackMatches = matchesStageAndSection.filter(t =>
+      teacherMatchesExactTrack(t, teacherBookingTrack)
+    );
+    const finalSource =
+      isSpecialEdSystem(teacherBookingTrack) || exactTrackMatches.length > 0
+        ? exactTrackMatches
+        : matchesStageAndSection;
+
+    return finalSource
+      .filter(t => {
+        const name = (t.name || '').trim();
+        if (!name || seen.has(name)) return false;
+        seen.add(name);
+        return true;
+      })
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
+  }, [registeredStaff, teacherBookingSection, teacherBookingTrack, teacherBookingStage]);
 
   // مزامنة نصاب المعلم تلقائياً مع بطاقة بيانات الكادر التعليمي (التخزين المحلي + فايربيس)
   const syncTeacherQuotaToStaff = (teacherName: string, newQuota: number, teacherId?: string) => {
@@ -1985,7 +2110,34 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   // عند فتح الشاشة للمرة الأولى أو تغيير العام الدراسي/المجمع
   useEffect(() => {
     loadSubjectsForCurrentSelection(studySystem, selectedStage, selectedGrade, secondaryTrack, selectedSemester, true, specialEdTrack);
+    let cancelled = false;
+    getAllStaffTeachers(complexName, academicYear)
+      .then(allStaff => {
+        if (!cancelled && Array.isArray(allStaff)) {
+          setRegisteredStaff(allStaff);
+        }
+      })
+      .catch(err => console.warn('Failed to preload staff teachers:', err));
+    return () => {
+      cancelled = true;
+    };
   }, [academicYear, complexName]);
+
+  // ضمان تحديث قائمة معلمي الكادر عند الدخول إلى الخطوة 3 (حجز مكان في الجدول)
+  useEffect(() => {
+    if (currentStep !== 3) return;
+    let cancelled = false;
+    getAllStaffTeachers(complexName, academicYear)
+      .then(allStaff => {
+        if (!cancelled && Array.isArray(allStaff)) {
+          setRegisteredStaff(allStaff);
+        }
+      })
+      .catch(err => console.warn('Failed to load staff teachers for Step 3:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, [currentStep, academicYear, complexName]);
 
   // تحميل واسترجاع المعلمين وحصصهم اليومية للصف والمرحلة والقسم المحددين من الكادر التعليمي فقط
   const loadDailyRowsForSelection = async (
@@ -2332,6 +2484,15 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
   // حفظ نصاب المواد للاختيارات الحالية (يعمل عبر زر الحفظ السفلي الموحد)
   const handleSaveSubjects = async () => {
+    if (totalSubjectPeriods !== ministryPlanPeriods) {
+      setShowPlanMismatchModal(true);
+      return;
+    }
+    await executeSaveSubjects();
+  };
+
+  const executeSaveSubjects = async () => {
+    setShowPlanMismatchModal(false);
     setIsSaving(true);
     try {
       localStorage.setItem(currentQuotaStorageKey, JSON.stringify(subjectsList));
@@ -3364,19 +3525,33 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const stepsList = [
     { num: 1, label: 'الإعدادات العامة' },
     { num: 2, label: 'العلاقات التدريسية' },
-    { num: 3, label: 'توزيع حصص الانتظار وحجز الحصص الاختيارية' },
+    { num: 3, label: 'حجز مكان في الجدول' },
     { num: 4, label: 'جدول الحصص' }
   ];
 
-  const subTabs = [
+  const step1SubTabs = [
     'نصاب الحصص للمواد',
     'عدد الحصص اليومية',
-    'مجموعات المعلمين',
-    'حجز حصص لمادة',
-    'حجز حصص لمعلمين',
     'أوقات الفسح',
     'معلم عجز'
   ];
+
+  const step3SubTabs = [
+    'مجموعات المعلمين',
+    'حجز حصص لمادة',
+    'حجز حصص لمعلمين'
+  ];
+
+  const currentSubTabs = currentStep === 1 ? step1SubTabs : currentStep === 3 ? step3SubTabs : [];
+
+  const handleStepSelect = (num: number) => {
+    setCurrentStep(num);
+    if (num === 1) {
+      setActiveSubTab('نصاب الحصص للمواد');
+    } else if (num === 3) {
+      setActiveSubTab('مجموعات المعلمين');
+    }
+  };
 
   const modalContent = (
     <div 
@@ -3398,7 +3573,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                   الاسنادات
                 </h1>
                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                  {currentStep === 2 ? 'العلاقات التدريسية' : currentStep === 1 ? activeSubTab : (stepsList.find(s => s.num === currentStep)?.label || activeSubTab)}
+                  {currentStep === 2 ? 'العلاقات التدريسية' : currentStep === 1 || currentStep === 3 ? activeSubTab : (stepsList.find(s => s.num === currentStep)?.label || activeSubTab)}
                 </span>
               </div>
               <div className="flex items-center gap-2 text-[11px] text-slate-500 font-bold">
@@ -3410,12 +3585,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     <span>•</span>
                     <span className="text-blue-700 font-extrabold">{selectedRelationSection} • {studySystem} • {selectedStage} - {selectedGrade} - {selectedClassroom || 'لا توجد فصول مسجلة'} ({teacherRelations.length} معلمين)</span>
                   </>
-                ) : activeSubTab === 'نصاب الحصص للمواد' ? (
+                ) : currentStep === 1 && activeSubTab === 'نصاب الحصص للمواد' ? (
                   <>
                     <span>•</span>
                     <span className="text-blue-700 font-extrabold">{selectedStage} - {selectedGrade} ({totalSubjectPeriods} حصة)</span>
                   </>
-                ) : activeSubTab === 'عدد الحصص اليومية' ? (
+                ) : currentStep === 1 && activeSubTab === 'عدد الحصص اليومية' ? (
                   <>
                     <span>•</span>
                     <span className="text-blue-700 font-extrabold">{selectedDailyStage} ({dailyRows.length} صفوف)</span>
@@ -3469,7 +3644,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     <motion.div 
                       whileHover={{ y: -1 }}
                       whileTap={{ scale: 0.97 }}
-                      onClick={() => setCurrentStep(st.num)}
+                      onClick={() => handleStepSelect(st.num)}
                       className="flex items-center gap-1.5 sm:gap-2.5 cursor-pointer group"
                     >
                       <motion.div 
@@ -3497,11 +3672,11 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
             </div>
           </div>
 
-          {/* شريط التبويبات الفرعية في الخطوة 1 (الإعدادات العامة) */}
-          {currentStep === 1 && (
+          {/* شريط التبويبات الفرعية في الخطوة 1 والخطوة 3 */}
+          {(currentStep === 1 || currentStep === 3) && (
             <div className="bg-white rounded-xl border border-slate-200 p-1.5 shadow-xs overflow-x-auto scrollbar-none">
               <div className="flex items-center gap-1.5 min-w-max">
-                {subTabs.map((tab) => {
+                {currentSubTabs.map((tab) => {
                   const isSelected = activeSubTab === tab;
                   return (
                     <button
@@ -4623,7 +4798,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           {/* ======================================================== */}
           {/* تبويب: "مجموعات المعلمين" */}
           {/* ======================================================== */}
-          {currentStep === 1 && activeSubTab === 'مجموعات المعلمين' && (
+          {currentStep === 3 && activeSubTab === 'مجموعات المعلمين' && (
             <div key="panel_step1_teacher_groups" className="step-panel-enter space-y-4">
               
               {/* شريط الفلاتر العلوي لمجموعات المعلمين */}
@@ -5132,33 +5307,343 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           {/* ======================================================== */}
           {/* الخطوة 3 والخطوة 4 */}
           {/* ======================================================== */}
-          {currentStep === 3 && (
-            <div key="panel_step3" className="step-panel-enter pro-surface-card card-sheen-hover bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
-              <div className="w-14 h-14 bg-amber-50 text-amber-600 rounded-2xl flex items-center justify-center mx-auto shadow-inner">
-                <Clock size={28} />
+          {currentStep === 3 && activeSubTab === 'حجز حصص لمادة' && (
+            <div key="panel_step3_subject" className="step-panel-enter space-y-4">
+              
+              {/* شريط الفلاتر العلوي لحجز حصص لمادة */}
+              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                  <div className="flex items-center gap-2 text-slate-900 font-black text-sm">
+                    <BookOpen size={18} className="text-purple-600" />
+                    <span>حجز حصص لمادة (حجز وتثبيت الحصص للمادة بحيث لا تظهر عشوائياً في أوقات أخرى)</span>
+                  </div>
+                  <span className="text-[11px] font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-lg border border-purple-200">
+                    {subjectBookingSection} • {subjectBookingTrack} • {subjectBookingStage} • {subjectBookingGrade} • {subjectBookingSubject || 'اختر مادة'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+                  {/* 1. القسم */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">القسم:</label>
+                    <select
+                      value={subjectBookingSection}
+                      onChange={(e) => setSubjectBookingSection(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                    >
+                      {sectionOptions.map(sec => <option key={sec} value={sec}>{sec}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 2. المسار */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المسار:</label>
+                    <select
+                      value={subjectBookingTrack}
+                      onChange={(e) => setSubjectBookingTrack(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                    >
+                      {studySystemOptions.map(tr => <option key={tr} value={tr}>{tr}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 3. المرحلة */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المرحلة:</label>
+                    <select
+                      value={subjectBookingStage}
+                      onChange={(e) => setSubjectBookingStage(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                    >
+                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 4. الصف */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">الصف:</label>
+                    <select
+                      value={subjectBookingGrade}
+                      onChange={(e) => setSubjectBookingGrade(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                    >
+                      {subjectBookingGradesList.map(gr => <option key={gr} value={gr}>{gr}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 5. المادة */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المادة:</label>
+                    <select
+                      value={subjectBookingSubject}
+                      onChange={(e) => setSubjectBookingSubject(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                    >
+                      <option value="">-- اختر المادة --</option>
+                      {subjectsList.map(sub => <option key={sub.id} value={sub.name}>{sub.name}</option>)}
+                    </select>
+                  </div>
+                </div>
               </div>
-              <div className="space-y-1">
-                <h3 className="text-base font-black text-slate-900">توزيع حصص الانتظار وحجز الحصص الاختيارية</h3>
-                <p className="text-xs text-slate-500 font-medium max-w-md mx-auto">
-                  إعدادات حجز الحصص وتوزيع حصص الانتظار لمعلمي المجمع ({complexName}).
-                </p>
+
+              {/* شبكة حجز الحصص الأسبوعية للمادة */}
+              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Check size={18} className="text-purple-600" />
+                    <h3 className="text-xs sm:text-sm font-black text-slate-900">
+                      جدول حجز وتثبيت حصص مادة ({subjectBookingSubject || 'لم يتم اختيار مادة'}) للصف ({subjectBookingGrade})
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
+                    انقر لتحديد أو إلغاء حجز الحصة (الحصص المحجوزة لن تظهر عشوائياً لغيرها)
+                  </span>
+                </div>
+
+                {!subjectBookingSubject ? (
+                  <div className="p-10 text-center text-slate-400 space-y-2">
+                    <BookOpen size={36} className="mx-auto opacity-30 text-purple-600" />
+                    <p className="text-xs sm:text-sm font-bold">يرجى اختيار المادة من قائمة الفلاتر أعلاه لبدء حجز الحصص.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-right border-collapse text-xs min-w-[850px]">
+                      <thead>
+                        <tr className="bg-slate-100/90 text-slate-700 font-bold border-b border-slate-200">
+                          <th className="p-3 w-40 font-black">اليوم / الحصة</th>
+                          {[1, 2, 3, 4, 5, 6, 7].map(periodNum => (
+                            <th key={periodNum} className="p-2.5 text-center font-black border-r border-slate-200">
+                              الحصة {periodNum}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {[
+                          { key: 'sunday', label: 'الأحد' },
+                          { key: 'monday', label: 'الاثنين' },
+                          { key: 'tuesday', label: 'الثلاثاء' },
+                          { key: 'wednesday', label: 'الأربعاء' },
+                          { key: 'thursday', label: 'الخميس' }
+                        ].map(day => (
+                          <tr key={day.key} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="p-3 font-black text-slate-900 bg-slate-50/80 border-l border-slate-200">
+                              {day.label}
+                            </td>
+                            {[1, 2, 3, 4, 5, 6, 7].map(periodNum => {
+                              const lockKey = `${subjectBookingSection}_${subjectBookingTrack}_${subjectBookingStage}_${subjectBookingGrade}_${subjectBookingSubject}_${day.key}_${periodNum}`;
+                              const isLocked = Boolean(subjectBookingLocks[lockKey]);
+                              return (
+                                <td key={periodNum} className="p-2 text-center border-r border-slate-100">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSubjectBookingLocks(prev => ({
+                                        ...prev,
+                                        [lockKey]: !prev[lockKey]
+                                      }));
+                                    }}
+                                    className={`w-full py-2.5 px-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                                      isLocked
+                                        ? 'bg-purple-600 text-white shadow-xs ring-2 ring-purple-200 ring-offset-1'
+                                        : 'bg-slate-50 hover:bg-purple-50 text-slate-600 hover:text-purple-700 border border-slate-200 hover:border-purple-300'
+                                    }`}
+                                  >
+                                    {isLocked ? (
+                                      <>
+                                        <Check size={13} />
+                                        <span>محجوز للمادة</span>
+                                      </>
+                                    ) : (
+                                      <span className="text-slate-400 font-medium">متاح</span>
+                                    )}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-              <div className="pt-2 flex items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCurrentStep(2)}
-                  className="btn-shimmer px-4 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold text-xs transition-colors cursor-pointer"
-                >
-                  الذهاب لـ 2 العلاقات التدريسية
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCurrentStep(1)}
-                  className="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs transition-colors cursor-pointer"
-                >
-                  الذهاب لـ 1 الإعدادات العامة
-                </button>
+
+            </div>
+          )}
+
+          {currentStep === 3 && activeSubTab === 'حجز حصص لمعلمين' && (
+            <div key="panel_step3_teachers" className="step-panel-enter space-y-4">
+              
+              {/* شريط الفلاتر العلوي لحجز حصص لمعلمين */}
+              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                  <div className="flex items-center gap-2 text-slate-900 font-black text-sm">
+                    <Users size={18} className="text-blue-600" />
+                    <span>حجز حصص لمعلمين (حجز وتثبيت الحصص بحيث لا تظهر حصص للمعلم في الجدول النهائي في الأوقات المحجوزة)</span>
+                  </div>
+                  <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
+                    {teacherBookingSection} • {teacherBookingTrack} • {teacherBookingStage} • {teacherBookingTeacherName || 'اختر المعلم'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  {/* 1. القسم */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">القسم:</label>
+                    <select
+                      value={teacherBookingSection}
+                      onChange={(e) => {
+                        setTeacherBookingSection(e.target.value);
+                        setTeacherBookingTeacherName('');
+                      }}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      {sectionOptions.map(sec => <option key={sec} value={sec}>{sec}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 2. المسار */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المسار:</label>
+                    <select
+                      value={teacherBookingTrack}
+                      onChange={(e) => {
+                        setTeacherBookingTrack(e.target.value);
+                        setTeacherBookingTeacherName('');
+                      }}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      {studySystemOptions.map(tr => <option key={tr} value={tr}>{tr}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 3. المرحلة */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المرحلة:</label>
+                    <select
+                      value={teacherBookingStage}
+                      onChange={(e) => {
+                        setTeacherBookingStage(e.target.value);
+                        setTeacherBookingTeacherName('');
+                      }}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 4. المعلم (مفلتر بحسب القسم والمسار والمرحلة من الكادر) */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
+                      <span>اختر المعلم:</span>
+                      <span className="text-[10px] text-blue-700 font-bold">
+                        ({teacherBookingFilteredTeachers.length} معلم)
+                      </span>
+                    </label>
+                    <select
+                      value={teacherBookingTeacherName}
+                      onChange={(e) => setTeacherBookingTeacherName(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      <option value="">
+                        {teacherBookingFilteredTeachers.length > 0
+                          ? '-- اضغط لاختيار المعلم --'
+                          : `-- لا يوجد معلمون مسجلون لمرحلة (${teacherBookingStage}) وقسم (${teacherBookingSection}) --`}
+                      </option>
+                      {teacherBookingFilteredTeachers.map(t => (
+                        <option key={t.id || t.jobNum || t.name} value={t.name}>
+                          {t.name} — {t.subject || t.specialization || 'مادة عامة'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               </div>
+
+              {/* شبكة حجز الحصص الأسبوعية للمعلم */}
+              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Check size={18} className="text-blue-600" />
+                    <h3 className="text-xs sm:text-sm font-black text-slate-900">
+                      جدول حجز حصص وتفريغ المعلم: ({teacherBookingTeacherName || 'لم يتم اختيار معلم'})
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
+                    انقر لتحديد الحصص المحجوزة (لن تظهر حصص لهذا المعلم في الجدول في الأوقات المحددة)
+                  </span>
+                </div>
+
+                {!teacherBookingTeacherName ? (
+                  <div className="p-10 text-center text-slate-400 space-y-2">
+                    <Users size={36} className="mx-auto opacity-30 text-blue-600" />
+                    <p className="text-xs sm:text-sm font-bold">يرجى اختيار المعلم من قائمة الفلاتر أعلاه لبدء حجز حصصه.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-right border-collapse text-xs min-w-[850px]">
+                      <thead>
+                        <tr className="bg-slate-100/90 text-slate-700 font-bold border-b border-slate-200">
+                          <th className="p-3 w-40 font-black">اليوم / الحصة</th>
+                          {[1, 2, 3, 4, 5, 6, 7].map(periodNum => (
+                            <th key={periodNum} className="p-2.5 text-center font-black border-r border-slate-200">
+                              الحصة {periodNum}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {[
+                          { key: 'sunday', label: 'الأحد' },
+                          { key: 'monday', label: 'الاثنين' },
+                          { key: 'tuesday', label: 'الثلاثاء' },
+                          { key: 'wednesday', label: 'الأربعاء' },
+                          { key: 'thursday', label: 'الخميس' }
+                        ].map(day => (
+                          <tr key={day.key} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="p-3 font-black text-slate-900 bg-slate-50/80 border-l border-slate-200">
+                              {day.label}
+                            </td>
+                            {[1, 2, 3, 4, 5, 6, 7].map(periodNum => {
+                              const lockKey = `${teacherBookingSection}_${teacherBookingTrack}_${teacherBookingStage}_${teacherBookingTeacherName}_${day.key}_${periodNum}`;
+                              const isLocked = Boolean(teacherBookingLocks[lockKey]);
+                              return (
+                                <td key={periodNum} className="p-2 text-center border-r border-slate-100">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTeacherBookingLocks(prev => ({
+                                        ...prev,
+                                        [lockKey]: !prev[lockKey]
+                                      }));
+                                    }}
+                                    className={`w-full py-2.5 px-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                                      isLocked
+                                        ? 'bg-blue-600 text-white shadow-xs ring-2 ring-blue-200 ring-offset-1'
+                                        : 'bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 hover:border-blue-300'
+                                    }`}
+                                  >
+                                    {isLocked ? (
+                                      <>
+                                        <Check size={13} />
+                                        <span>محجوز (لا حصص)</span>
+                                      </>
+                                    ) : (
+                                      <span className="text-slate-400 font-medium">متاح</span>
+                                    )}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
             </div>
           )}
 
@@ -5425,6 +5910,44 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                 className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs"
               >
                 إضافة المادة
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* نافذة تنبيه عدم مطابقة إجمالي الحصص لخطة الوزارة */}
+      {showPlanMismatchModal && (
+        <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95" dir="rtl">
+            <div className="flex items-center gap-3 border-b border-slate-100 pb-3">
+              <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
+                <AlertTriangle size={20} />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-slate-900">تنبيه: عدد الحصص غير مطابق لخطة الوزارة</h3>
+                <p className="text-xs text-slate-500">إجمالي الحصص ({totalSubjectPeriods}) يختلف عن خطة الوزارة ({ministryPlanPeriods} حصة)</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-700 leading-relaxed font-medium">
+              مجموع الحصص الحالية ({totalSubjectPeriods} حصة) لا يتطابق مع خطة الوزارة المعتمدة للصف ({ministryPlanPeriods} حصة). هل تريد المتابعة والتنفيذ أم الرفض؟
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowPlanMismatchModal(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+              >
+                رفض وإلغاء
+              </button>
+              <button
+                type="button"
+                onClick={executeSaveSubjects}
+                className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs"
+              >
+                متابعة والتنفيذ
               </button>
             </div>
           </div>
