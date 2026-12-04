@@ -438,3 +438,75 @@ body.modal-open-scroll-lock {
     transform: none !important;
   }
 }
+
+/* ===== A4 Landscape Timetable Print Engine ===== */
+@page {
+  size: A4 landscape;
+  margin: 3mm;
+}
+
+@media screen {
+  #a4-print-root {
+    display: none !important;
+  }
+}
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html,
+  body,
+  body.modal-open-scroll-lock {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+    min-height: 0 !important;
+  }
+
+  body::before {
+    display: none !important;
+  }
+
+  body > *:not(#a4-print-root) {
+    display: none !important;
+  }
+
+  #a4-print-root {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    direction: rtl !important;
+  }
+
+  #a4-print-root .a4-print-sheet,
+  #a4-print-root .a4-print-page {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 202mm !important;
+    max-height: 202mm !important;
+    background: #ffffff !important;
+    box-sizing: border-box !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    overflow: hidden !important;
+  }
+
+  #a4-print-root .a4-print-sheet-break,
+  #a4-print-root .a4-print-page-break {
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+}
+
+
+

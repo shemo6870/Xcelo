@@ -96,12 +96,10 @@ export const DEFAULT_STUDENT_SECTIONS = DEFAULT_UNIFIED_SECTIONS;
 // المراحل الموحدة في كل البطاقات
 export const DEFAULT_UNIFIED_STAGES = [
   'تمهيدي',
-  'ابتدائي بنات',
-  'ابتدائي بنين',
-  'متوسط بنات',
-  'متوسط بنين',
-  'ثانوي بنات',
-  'ثانوي بنين'
+  'ابتدائي',
+  'متوسط',
+  'ثانوي',
+  'جميع المراحل'
 ];
 
 export const DEFAULT_BOYS_STAGES = DEFAULT_UNIFIED_STAGES;

@@ -144,6 +144,7 @@ export interface TeacherRecord {
   id?: string;
   complexName?: string;
   academicYear?: string;
+  sponsorshipType?: 'على الكفالة' | 'على غير الكفالة' | string;
   jobNum: string;
   name: string;
   nationality: string;
@@ -197,6 +198,7 @@ export interface AdminRecord {
   id?: string;
   complexName?: string;
   academicYear?: string;
+  sponsorshipType?: 'على الكفالة' | 'على غير الكفالة' | string;
   jobNum: string;
   name: string;
   nationality: string;
@@ -544,6 +546,40 @@ export const getSubjectQuotaFromFirestore = async (
   }
 };
 
+export const saveMinistryPlanToFirestore = async (
+  key: string,
+  records: Array<{ id: string; section: string; stage: string; grade: string; subject: string; periods: number }>
+): Promise<any> => {
+  try {
+    const cleanKey = key.replace(/\//g, '-').replace(/\s+/g, '_');
+    const docRef = doc(db, 'ministry_plans', cleanKey);
+    await setDoc(docRef, sanitizeForFirestore({
+      records,
+      updatedAt: new Date().toISOString()
+    }), { merge: true });
+    return { success: true };
+  } catch (e) {
+    console.warn('Error saving ministry plan to firestore:', e);
+    return { success: false };
+  }
+};
+
+export const getMinistryPlanFromFirestore = async (
+  key: string
+): Promise<Array<{ id: string; section: string; stage: string; grade: string; subject: string; periods: number }> | null> => {
+  try {
+    const cleanKey = key.replace(/\//g, '-').replace(/\s+/g, '_');
+    const docRef = doc(db, 'ministry_plans', cleanKey);
+    const snap = await getDoc(docRef);
+    if (snap.exists() && Array.isArray(snap.data()?.records)) {
+      return snap.data()?.records;
+    }
+    return null;
+  } catch (e) {
+    return null;
+  }
+};
+
 export const saveDailyTeacherRowsToFirestore = async (
   key: string,
   rows: any[]
@@ -669,6 +705,55 @@ export const getAllClassStatsForYear = async (
     return localList.filter(r => r.complexName === complexName || (!r.complexName && complexName === 'دار القلم'));
   }
 };
+
+export const getAllStaffAdmins = async (
+  complexName?: string,
+  academicYear?: string
+): Promise<AdminRecord[]> => {
+  const targetYear = (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
+  const storageKey = getYearScopedStorageKey('registered_admins_fresh_v1', targetYear);
+
+  let localList: AdminRecord[] = [];
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        localList = parsed.filter(a => a && matchesAcademicYear(a.academicYear, targetYear));
+      }
+    }
+  } catch {}
+
+  try {
+    const fsList = await getAdminsFromFirestore();
+    const map = new Map<string, AdminRecord>();
+    localList.forEach(a => {
+      const key = (a.jobNum ? String(a.jobNum).trim() : '') || (a.name ? String(a.name).trim() : '');
+      if (key) map.set(key, a);
+    });
+    fsList
+      .filter(a => a && matchesAcademicYear(a.academicYear, targetYear))
+      .forEach(a => {
+        const key = (a.jobNum ? String(a.jobNum).trim() : '') || (a.name ? String(a.name).trim() : '');
+        if (key) map.set(key, { ...a, id: a.id });
+      });
+    const merged = Array.from(map.values());
+    if (!complexName || complexName === 'كل المجمعات') {
+      return merged;
+    }
+    return merged.filter(
+      a => !a.complexName || a.complexName === complexName || (complexName === 'دار القلم' && !a.complexName)
+    );
+  } catch (err) {
+    if (!complexName || complexName === 'كل المجمعات') {
+      return localList;
+    }
+    return localList.filter(
+      a => !a.complexName || a.complexName === complexName || (complexName === 'دار القلم' && !a.complexName)
+    );
+  }
+};
+
 
 
 

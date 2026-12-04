@@ -4,7 +4,7 @@ import {
   Building2, Save, User, Hash, Globe, Users, 
   CreditCard, Phone, Award, BookOpen, FileCheck, 
   Mail, Landmark, Calendar, Check, Copy, X, Trash2, Edit3, 
-  AlertCircle, Search, Briefcase, Plus, Compass, ArrowLeftRight
+  AlertCircle, Search, Briefcase, Plus, Compass, ArrowLeftRight, Building
 } from 'lucide-react';
 import { 
   AdminRecord, 
@@ -126,6 +126,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
   }, []);
 
   // الحقول الخاصة بالكادر الإداري
+  const [sponsorshipType, setSponsorshipType] = useState<string>('على الكفالة');
   const [jobNum, setJobNum] = useState('');
   const [name, setName] = useState('');
   const [nationality, setNationality] = useState(nationalityOptions[0] || 'سعودي');
@@ -390,14 +391,16 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
         const map = new Map<string, LoadedAdmin>();
         
         localList.forEach(a => {
-          if (a && a.jobNum && matchesAcademicYear(a.academicYear, academicYear)) {
-            map.set(a.jobNum, a);
+          if (a && matchesAcademicYear(a.academicYear, academicYear)) {
+            const key = a.id || (a.jobNum ? a.jobNum : `${a.name}_${a.nationalId || ''}`);
+            map.set(key, a);
           }
         });
 
         fsAdmins.forEach(a => {
-          if (a && a.jobNum && matchesAcademicYear(a.academicYear, academicYear)) {
-            map.set(a.jobNum, { ...a, source: 'firestore' });
+          if (a && matchesAcademicYear(a.academicYear, academicYear)) {
+            const key = a.id || (a.jobNum ? a.jobNum : `${a.name}_${a.nationalId || ''}`);
+            map.set(key, { ...a, source: 'firestore' });
           }
         });
 
@@ -432,6 +435,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
       arabicIncludes(a.jobNum, q) ||
       arabicIncludes(a.nationalId, q) ||
       arabicIncludes(a.jobTitle, q) ||
+      arabicIncludes(a.sponsorshipType, q) ||
       arabicIncludes(a.track, q) ||
       arabicIncludes(a.stage, q) ||
       arabicIncludes(a.section, q)
@@ -441,6 +445,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
   // تعبئة النموذج ببيانات الإداري المحدد للتعديل
   const populateAdminData = (admin: LoadedAdmin) => {
     setSelectedAdmin(admin);
+    setSponsorshipType(admin.sponsorshipType || 'على الكفالة');
     setJobNum(admin.jobNum || '');
     setName(admin.name || '');
     setNationality(admin.nationality || 'سعودي');
@@ -479,6 +484,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     setSelectedAdmin(null);
     setSearchQuery('');
     setIsSearchOpen(false);
+    setSponsorshipType('على الكفالة');
     setJobNum('');
     setName('');
     setNationality(nationalityOptions[0] || 'سعودي');
@@ -506,7 +512,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     setSuccessMessage(null);
     setErrorMessage(null);
 
-    if (!jobNum.trim()) {
+    if (sponsorshipType === 'على الكفالة' && !jobNum.trim()) {
       setErrorMessage('يرجى إدخال الرقم الوظيفي للإداري');
       return;
     }
@@ -520,7 +526,8 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     const adminData: AdminRecord = {
       complexName,
       academicYear,
-      jobNum: jobNum.trim(),
+      sponsorshipType,
+      jobNum: sponsorshipType === 'على غير الكفالة' ? (jobNum.trim() || '') : jobNum.trim(),
       name: name.trim(),
       nationality: nationality.trim(),
       section: section.trim(),
@@ -559,10 +566,10 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
       source: 'firestore' 
     };
 
-    const updatedList = [newAdmin, ...allAdmins.filter(a => a.jobNum !== newAdmin.jobNum)];
+    const updatedList = [newAdmin, ...allAdmins.filter(a => a.id !== newAdmin.id && (a.jobNum ? a.jobNum !== newAdmin.jobNum : a.name !== newAdmin.name))];
     setAllAdmins(updatedList);
     const yearCached = readYearLocalAdmins();
-    const updatedYearCache = [newAdmin, ...yearCached.filter(a => a.jobNum !== newAdmin.jobNum)];
+    const updatedYearCache = [newAdmin, ...yearCached.filter(a => a.id !== newAdmin.id && (a.jobNum ? a.jobNum !== newAdmin.jobNum : a.name !== newAdmin.name))];
     safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     // عند الحفظ: تفريغ النموذج ويبقى زر الحفظ فقط دون ظهور تعديل أو حذف
@@ -578,7 +585,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     setSuccessMessage(null);
     setErrorMessage(null);
 
-    if (!jobNum.trim()) {
+    if (sponsorshipType === 'على الكفالة' && !jobNum.trim()) {
       setErrorMessage('يرجى إدخال الرقم الوظيفي للإداري');
       return;
     }
@@ -592,7 +599,8 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     const updatedData: AdminRecord = {
       complexName: selectedAdmin.complexName || complexName,
       academicYear: selectedAdmin.academicYear || academicYear,
-      jobNum: jobNum.trim(),
+      sponsorshipType,
+      jobNum: sponsorshipType === 'على غير الكفالة' ? (jobNum.trim() || '') : jobNum.trim(),
       name: name.trim(),
       nationality: nationality.trim(),
       section: section.trim(),
@@ -633,15 +641,15 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     };
 
     const updatedList = allAdmins.map(a => 
-      (a.id === selectedAdmin.id || a.jobNum === selectedAdmin.jobNum) 
+      (a.id === selectedAdmin.id || (selectedAdmin.jobNum && a.jobNum === selectedAdmin.jobNum)) 
         ? updatedLoadedAdmin 
         : a
     );
 
     setAllAdmins(updatedList);
     const yearCached = readYearLocalAdmins();
-    const updatedYearCache = yearCached.some(a => a.id === selectedAdmin.id || a.jobNum === selectedAdmin.jobNum)
-      ? yearCached.map(a => (a.id === selectedAdmin.id || a.jobNum === selectedAdmin.jobNum) ? updatedLoadedAdmin : a)
+    const updatedYearCache = yearCached.some(a => a.id === selectedAdmin.id || (selectedAdmin.jobNum && a.jobNum === selectedAdmin.jobNum))
+      ? yearCached.map(a => (a.id === selectedAdmin.id || (selectedAdmin.jobNum && a.jobNum === selectedAdmin.jobNum)) ? updatedLoadedAdmin : a)
       : [updatedLoadedAdmin, ...yearCached];
     safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
@@ -670,15 +678,15 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
     }
 
     const updatedList = allAdmins.filter(a => 
-      a.id !== target.id && a.jobNum !== target.jobNum
+      a.id !== target.id && (!target.jobNum || a.jobNum !== target.jobNum)
     );
 
     setAllAdmins(updatedList);
     const yearCached = readYearLocalAdmins();
-    const updatedYearCache = yearCached.filter(a => a.id !== target.id && a.jobNum !== target.jobNum);
+    const updatedYearCache = yearCached.filter(a => a.id !== target.id && (!target.jobNum || a.jobNum !== target.jobNum));
     safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
-    if (selectedAdmin && (selectedAdmin.id === target.id || selectedAdmin.jobNum === target.jobNum)) {
+    if (selectedAdmin && (selectedAdmin.id === target.id || (target.jobNum && selectedAdmin.jobNum === target.jobNum))) {
       handleResetForm();
     }
 
@@ -826,7 +834,7 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
                   {searchResults.length > 0 ? (
                     searchResults.map(admin => (
                       <div
-                        key={admin.id || admin.jobNum}
+                        key={admin.id || admin.jobNum || admin.name}
                         className="pro-list-card card-sheen-hover p-2.5 sm:p-3 hover:bg-indigo-50/70 border-b border-slate-100 last:border-b-0 transition-colors flex items-center justify-between"
                       >
                         {/* لا يظهر إلا الاسم فقط */}
@@ -903,24 +911,62 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
             {/* شبكة المدخلات: ثلاثة بجانب بعض في كل صف (13 حقلاً بعد استبعاد مادة التدريس وكلاسيرا ونصاب المعلم) */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-x-4 gap-y-2 sm:gap-y-2.5">
               
-              {/* 1. الرقم الوظيفي */}
+              {/* مدخل التبعية والكفالة: قبل الرقم الوظيفي مباشرة */}
               <div>
                 <label className="flex items-center gap-1 text-[11px] sm:text-xs font-bold text-slate-700 mb-0.5">
-                  <Hash size={13} className="text-indigo-600" />
-                  <span>الرقم الوظيفي:</span>
+                  <Building size={13} className="text-indigo-600" />
+                  <span>التبعية / الكفالة:</span>
                   <span className="text-red-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  required
-                  value={jobNum}
-                  onKeyDown={handleNumericKeyDown}
-                  onChange={(e) => setJobNum(toOnlyDigits(e.target.value))}
-                  className="w-full py-1.5 px-3 bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 rounded-lg text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-all font-mono"
-                  dir="ltr"
-                />
+                <div className="grid grid-cols-2 gap-1.5 p-0.5 bg-slate-100 rounded-lg border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setSponsorshipType('على الكفالة')}
+                    className={`py-1.5 px-2 text-xs font-bold rounded-md transition-all cursor-pointer text-center ${
+                      sponsorshipType === 'على الكفالة'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                    }`}
+                  >
+                    على الكفالة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSponsorshipType('على غير الكفالة');
+                      setJobNum('');
+                    }}
+                    className={`py-1.5 px-2 text-xs font-bold rounded-md transition-all cursor-pointer text-center ${
+                      sponsorshipType === 'على غير الكفالة'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                    }`}
+                  >
+                    على غير الكفالة
+                  </button>
+                </div>
               </div>
+
+              {/* 1. الرقم الوظيفي - يختفي تلقائياً إذا تم اختيار على غير الكفالة */}
+              {sponsorshipType === 'على الكفالة' && (
+                <div>
+                  <label className="flex items-center gap-1 text-[11px] sm:text-xs font-bold text-slate-700 mb-0.5">
+                    <Hash size={13} className="text-indigo-600" />
+                    <span>الرقم الوظيفي:</span>
+                    <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={jobNum}
+                    onKeyDown={handleNumericKeyDown}
+                    onChange={(e) => setJobNum(toOnlyDigits(e.target.value))}
+                    className="w-full py-1.5 px-3 bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 rounded-lg text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-all font-mono"
+                    dir="ltr"
+                  />
+                </div>
+              )}
 
               {/* 2. اسم الموظف الإداري */}
               <div>

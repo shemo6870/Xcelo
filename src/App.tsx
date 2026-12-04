@@ -37,6 +37,15 @@ const ClassStatsFormScreen = lazy(() =>
 const AssignmentsScreen = lazy(() =>
   import('./components/AssignmentsScreen').then((m) => ({ default: m.AssignmentsScreen }))
 );
+const ActivityScreen = lazy(() =>
+  import('./components/ActivityScreen').then((m) => ({ default: m.ActivityScreen }))
+);
+const ClassroomSpacesScreen = lazy(() =>
+  import('./components/ClassroomSpacesScreen').then((m) => ({ default: m.ClassroomSpacesScreen }))
+);
+const FinancialCustodyScreen = lazy(() =>
+  import('./components/FinancialCustodyScreen').then((m) => ({ default: m.FinancialCustodyScreen }))
+);
 import { 
   Save, Calendar, Building2, UserSquare2, 
   Building, GraduationCap, Users, Briefcase, UserCog, HeartHandshake, FileText,
@@ -629,6 +638,9 @@ function App() {
   const [showSupportForm, setShowSupportForm] = useState(false);
   const [showClassStatsForm, setShowClassStatsForm] = useState(false);
   const [showAssignmentsForm, setShowAssignmentsForm] = useState(false);
+  const [showActivityForm, setShowActivityForm] = useState(false);
+  const [showClassroomSpacesForm, setShowClassroomSpacesForm] = useState(false);
+  const [showFinancialCustodyForm, setShowFinancialCustodyForm] = useState(false);
   const [showPendingTransfersModal, setShowPendingTransfersModal] = useState(false);
   const [pendingTransfers, setPendingTransfers] = useState<TransferRequestRecord[]>([]);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -641,6 +653,9 @@ function App() {
     showSupportForm ||
     showClassStatsForm ||
     showAssignmentsForm ||
+    showActivityForm ||
+    showClassroomSpacesForm ||
+    showFinancialCustodyForm ||
     showPendingTransfersModal ||
     activeSheet
   );
@@ -733,7 +748,7 @@ function App() {
           if (rawTeachers) {
             const tList = JSON.parse(rawTeachers);
             const updatedT = tList.map((t: any) => 
-              (t.id === req.employeeId || t.jobNum === req.jobNum || t.name === req.employeeName)
+              (t.id === req.employeeId || (t.jobNum && t.jobNum === req.jobNum) || t.name === req.employeeName)
                 ? { ...t, complexName: targetComplex }
                 : t
             );
@@ -745,7 +760,7 @@ function App() {
           if (rawAdmins) {
             const aList = JSON.parse(rawAdmins);
             const updatedA = aList.map((a: any) => 
-              (a.id === req.employeeId || a.jobNum === req.jobNum || a.name === req.employeeName)
+              (a.id === req.employeeId || (a.jobNum && a.jobNum === req.jobNum) || a.name === req.employeeName)
                 ? { ...a, complexName: targetComplex }
                 : a
             );
@@ -1123,7 +1138,64 @@ function App() {
       setShowAdminForm(false);
       setShowSupportForm(false);
       setShowClassStatsForm(false);
+      setShowActivityForm(false);
       setShowAssignmentsForm(true);
+      return;
+    }
+
+    // إخفاء أي بيانات قديمة للنشاط وفتح شاشة بطاقة النشاط والبرامج الطلابية الجديدة مباشرة
+    if (
+      title === 'النشاط' ||
+      title === 'بطاقة النشاط' ||
+      title === 'تقارير النشاط' ||
+      title.includes('نشاط') ||
+      sheetName.includes('نشاط')
+    ) {
+      setActiveSheet(null);
+      setShowTeacherForm(false);
+      setShowAdminForm(false);
+      setShowSupportForm(false);
+      setShowClassStatsForm(false);
+      setShowAssignmentsForm(false);
+      setShowClassroomSpacesForm(false);
+      setShowActivityForm(true);
+      return;
+    }
+
+    // إخفاء أي بيانات قديمة لمساحات الفصول وفتح شاشة بطاقة مساحات الفصول والمرافق الجديدة مباشرة
+    if (
+      title === 'مساحات الفصول' ||
+      title === 'مساحة الفصول' ||
+      title === 'بطاقة مساحات الفصول' ||
+      sheetName === 'مساحات الفصول'
+    ) {
+      setActiveSheet(null);
+      setShowTeacherForm(false);
+      setShowAdminForm(false);
+      setShowSupportForm(false);
+      setShowClassStatsForm(false);
+      setShowAssignmentsForm(false);
+      setShowActivityForm(false);
+      setShowFinancialCustodyForm(false);
+      setShowClassroomSpacesForm(true);
+      return;
+    }
+
+    // إخفاء أي بيانات قديمة للعهدة المالية وفتح شاشة بطاقة العهدة المالية الجديدة مباشرة
+    if (
+      title === 'العهدة المالية' ||
+      title === 'بطاقة العهدة المالية' ||
+      sheetName === 'العهدة المالية'
+    ) {
+      setActiveSheet(null);
+      setShowTeacherForm(false);
+      setShowAdminForm(false);
+      setShowSupportForm(false);
+      setShowClassStatsForm(false);
+      setShowAssignmentsForm(false);
+      setShowActivityForm(false);
+      setShowClassroomSpacesForm(false);
+      setShowFinancialCustodyForm(true);
       return;
     }
 
@@ -3191,7 +3263,7 @@ function App() {
         { name: 'المقاعد الشاغرة', sheetName: 'شواغر دار القلم' },
         { name: 'ترتيب القدرات والتحصيلي', sheetName: 'القدرات والتحصيلي' },
         { name: 'النشاط', sheetName: 'نشاط بنين ف٢' },
-        { name: 'بيانات المرافق', sheetName: 'مساحات الفصول' },
+        { name: 'تقويم خارجي', sheetName: 'تقويم خارجي' },
         { name: 'مقارنة النمو', sheetName: 'مقارنة النمو' },
         { name: 'STR / SAR / SSR / SER', sheetName: 'مؤشرات المجمع' },
         { name: 'الاسنادات', sheetName: 'الاسنادات' },
@@ -3258,7 +3330,7 @@ function App() {
     { name: 'مساحات الفصول', sheetName: 'مساحات الفصول', icon: Maximize },
     { name: 'العهدة المالية', sheetName: 'العهدة المالية', icon: Wallet },
     { name: 'النشاط', sheetName: 'نشاط بنين ف٢', icon: Gamepad2 },
-    { name: 'بيانات المرافق', sheetName: 'مساحات الفصول', icon: Building2 },
+    { name: 'تقويم خارجي', sheetName: 'تقويم خارجي', icon: Award },
     { name: 'الاسنادات', sheetName: 'الاسنادات', icon: Users },
     { name: 'قدرات وتحصيلي', sheetName: 'القدرات والتحصيلي', icon: TrendingUp },
     { name: 'نافس', sheetName: 'نافس', icon: Activity },
@@ -5661,14 +5733,132 @@ function App() {
 
       <div className="w-full space-y-5 md:space-y-6 flex-1 flex flex-col relative z-10">
         
-        {/* الترويسة والشعارات */}
+        {/* الترويسة العلوية: اللوجو وسطر العام الدراسي في اليمين، وأزرار التحكم في اليسار */}
         <motion.header 
           initial={{ opacity: 0, y: -14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.42, ease: smoothEase }}
-          className="relative w-full flex flex-col gap-4 md:gap-6"
+          className="relative w-full flex flex-wrap items-center justify-between gap-3"
         >
-          <div className="w-full flex justify-end items-center flex-wrap gap-2">
+          {/* الجانب العلوي الأيمن: اللوجو المصغر + سطر العام الدراسي والمجمع المصغر */}
+          <div className="flex flex-wrap items-center gap-2.5 glass-surface-strong pro-surface-card px-3 py-2 rounded-2xl shadow-sm border border-blue-100/90">
+            {/* اللوجو المصغر */}
+            <div className="flex items-center justify-center bg-white/80 border border-blue-100 rounded-xl px-2.5 py-1 shadow-2xs">
+              <img 
+                src={
+                  savedData?.complex && savedData.complex !== 'كل المجمعات'
+                    ? (COMPLEX_LOGOS[savedData.complex] || '/1000099845-removebg-preview.png')
+                    : user.role === 'admin'
+                      ? '/1000099843-removebg-preview.png'
+                      : (COMPLEX_LOGOS[user?.complex || ''] || '/1000099845-removebg-preview.png')
+                }
+                alt={savedData?.complex || user?.complex || 'التنمية المتكاملة'} 
+                className="h-9 sm:h-11 w-auto object-contain flex-shrink-0" 
+              />
+            </div>
+
+            {/* العام الدراسي المصغر */}
+            <div className="flex items-center gap-1.5 bg-slate-50/90 border border-slate-200/90 rounded-xl px-2.5 py-1.5">
+              <Calendar size={14} className="text-blue-600 shrink-0" />
+              <span className="text-xs font-bold text-blue-900 whitespace-nowrap">العام الدراسي:</span>
+              <select 
+                value={academicYear}
+                onChange={(e) => setAcademicYear(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-700 outline-none cursor-pointer"
+              >
+                <option value="2024/2025">2024/2025</option>
+                <option value="2025/2026">2025/2026</option>
+                <option value="2026/2027">2026/2027</option>
+                <option value="2027/2028">2027/2028</option>
+                <option value="2028/2029">2028/2029</option>
+                <option value="2029/2030">2029/2030</option>
+              </select>
+            </div>
+
+            {/* اختيار اسم المجمع المصغر */}
+            <div className="flex items-center gap-1.5 bg-slate-50/90 border border-slate-200/90 rounded-xl px-2.5 py-1.5">
+              <Building2 size={14} className="text-blue-600 shrink-0" />
+              <span className="text-xs font-bold text-blue-900 whitespace-nowrap">المجمع:</span>
+              <select 
+                value={complexName}
+                onChange={(e) => setComplexName(e.target.value)}
+                disabled={user.role !== 'admin'}
+                className={`bg-transparent text-xs font-bold text-slate-700 outline-none max-w-[150px] sm:max-w-[200px] truncate ${user.role !== 'admin' ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
+              >
+                {user.role === 'admin' && <option value="كل المجمعات">كل المجمعات</option>}
+                {COMPLEXES_LIST.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+
+            {/* زر الحفظ المصغر */}
+            <motion.button 
+              whileHover={{ scale: 1.03 }}
+              whileTap={{ scale: 0.96 }}
+              onClick={handleSave}
+              className="btn-shimmer flex items-center justify-center px-3.5 py-1.5 bg-gradient-to-l from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer"
+            >
+              OK
+            </motion.button>
+
+            {Object.keys(modifiedSheets).length > 0 && (
+              <button 
+                onClick={async () => {
+                  try {
+                    let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear);
+                    if (!arrayBuffer) {
+                      const response = await fetch('/data.xlsx');
+                      arrayBuffer = await response.arrayBuffer();
+                    }
+
+                    const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+                    
+                    Object.entries(modifiedSheets).forEach(([title, sheetData]: [string, any]) => {
+                      const allCards = [...whiteCards, ...blueCards, 
+                        { name: 'بيانات الكادر الإداري', sheetName: 'إدارة المجمع' },
+                        { name: 'ادارة المجمع', sheetName: 'إدارة المجمع' },
+                        { name: 'إدارة المجمع', sheetName: 'إدارة المجمع' },
+                        { name: 'بيانات الإداريين', sheetName: 'اداريين دار القلم' },
+                        { name: 'بيانات الإداريات', sheetName: 'اداريات دار القلم' },
+                        { name: 'بيانات المعلمين', sheetName: 'المعلمين' },
+                        { name: 'ترتيب القدرات والتحصيلي', sheetName: 'القدرات والتحصيلي' },
+                        { name: 'قدرات', sheetName: 'القدرات والتحصيلي' },
+                        { name: 'تحصيلي', sheetName: 'القدرات والتحصيلي' },
+                        { name: 'الجميع', sheetName: 'القدرات والتحصيلي' },
+                        { name: 'الرخصة المهنية', sheetName: 'الرخصة المهنية' },
+                        { name: 'الطلاب والفصول', sheetName: 'إحصاء الطلاب' },
+                        { name: 'الاسنادات', sheetName: 'الاسنادات' },
+                        { name: 'الإسنادات', sheetName: 'الاسنادات' },
+                        { name: 'اسناد بنين ف1', sheetName: 'الاسنادات' },
+                        { name: 'اسناد البنات ف1', sheetName: 'الاسنادات' },
+                        { name: 'اسناد المعلمين', sheetName: 'الاسنادات' },
+                        { name: 'اسناد المعلمات', sheetName: 'الاسنادات' },
+                      ];
+                      
+                      const originalSheetName = allCards.find(c => c.name === title)?.sheetName;
+                      if (originalSheetName && workbook.Sheets[originalSheetName]) {
+                        const newWorksheet = XLSX.utils.aoa_to_sheet(sheetData.data);
+                        newWorksheet['!merges'] = sheetData.merges;
+                        workbook.Sheets[originalSheetName] = newWorksheet;
+                      }
+                    });
+                    
+                    XLSX.writeFile(workbook, 'data.xlsx');
+                    showToast("تم تصدير ملف الإكسيل بنجاح!", 'success');
+                  } catch (error) {
+                    console.error("Export error:", error);
+                    showToast("حدث خطأ أثناء التصدير.", 'error');
+                  }
+                }}
+                className="btn-shimmer flex items-center justify-center gap-1.5 px-3 py-1.5 bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-xl transition-all shadow-xs active:scale-95 cursor-pointer"
+              >
+                <Save size={14} />
+                تصدير إكسيل
+              </button>
+            )}
+          </div>
+
+          {/* الجانب العلوي الأيسر: أزرار المستخدم */}
+          <div className="flex items-center flex-wrap gap-2">
             {user.role === 'admin' && (
               <motion.button 
                 whileHover={{ y: -2, scale: 1.02 }}
@@ -5717,6 +5907,9 @@ function App() {
                 setShowSupportForm(false);
                 setShowClassStatsForm(false);
                 setShowAssignmentsForm(false);
+                setShowActivityForm(false);
+                setShowClassroomSpacesForm(false);
+                setShowFinancialCustodyForm(false);
                 setShowPendingTransfersModal(false);
               }}
               className="glass-surface border border-red-200/90 hover:bg-red-50/95 hover:border-red-300 text-red-600 px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm hover:shadow-md hover:shadow-red-500/10 transition-all font-bold text-sm cursor-pointer"
@@ -5724,220 +5917,18 @@ function App() {
               تسجيل الخروج
             </motion.button>
           </div>
-          <motion.div 
-            initial={{ opacity: 0, scale: 0.985 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.48, delay: 0.06, ease: smoothEase }}
-            className="glass-surface-strong banner-sheen border-2 border-blue-500/85 rounded-2xl md:rounded-3xl px-2 sm:px-6 md:px-10 py-2 shadow-[0_14px_38px_-14px_rgba(37,99,235,0.22)] w-full flex flex-row justify-center items-center overflow-hidden relative"
-          >
-            <div aria-hidden="true" className="pointer-events-none absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-blue-500 via-sky-400 to-indigo-500 gradient-flow-bar opacity-80" />
-            <div className="flex justify-center items-center min-w-0 relative z-10">
-              {user.role === 'admin' ? (
-                <motion.img 
-                  initial={{ opacity: 0, scale: 0.92 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.5, ease: smoothEase }}
-                  src="/1000099843-removebg-preview.png" 
-                  alt="التنمية المتكاملة" 
-                  className="h-16 sm:h-24 md:h-36 lg:h-48 xl:h-[22rem] w-auto object-contain flex-shrink-0 -my-2 sm:-my-4 md:-my-6 drop-shadow-sm" 
-                />
-              ) : (
-                <motion.img 
-                  initial={{ opacity: 0, scale: 0.92 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.5, ease: smoothEase }}
-                  src={COMPLEX_LOGOS[user?.complex || ''] || '/1000099845-removebg-preview.png'} 
-                  alt={user?.complex || ''} 
-                  className="h-16 sm:h-24 md:h-36 lg:h-48 xl:h-[22rem] w-auto object-contain flex-shrink-0 -my-2 sm:-my-4 md:-my-6 drop-shadow-sm" 
-                />
-              )}
-            </div>
-          </motion.div>
         </motion.header>
 
         {/* مساحة العمل */}
-        <main className="flex-1 flex flex-col w-full space-y-8">
-          
-          {/* لوحة الاختيارات (الفلاتر) */}
-          <motion.div 
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.42, delay: 0.1, ease: smoothEase }}
-            className="glass-surface-strong pro-surface-card p-4 md:p-6 rounded-2xl shadow-[0_10px_30px_-14px_rgba(30,58,138,0.14)] border border-blue-100/90 flex flex-col md:flex-row items-end gap-4 w-full"
-          >
-            
-            {/* العام الدراسي */}
-            <div className="flex-1 w-full">
-              <label className="flex items-center gap-2 text-sm font-bold text-blue-900 mb-2">
-                <Calendar size={16} className="text-blue-500" />
-                العام الدراسي
-              </label>
-              <select 
-                value={academicYear}
-                onChange={(e) => setAcademicYear(e.target.value)}
-                className="w-full p-2.5 bg-slate-50/90 border border-slate-200 rounded-xl focus:ring-4 focus:ring-blue-500/15 focus:border-blue-500 focus:bg-white outline-none transition-all duration-200 cursor-pointer text-slate-700 font-medium"
-              >
-                <option value="2024/2025">2024/2025</option>
-                <option value="2025/2026">2025/2026</option>
-                <option value="2026/2027">2026/2027</option>
-                <option value="2027/2028">2027/2028</option>
-                <option value="2028/2029">2028/2029</option>
-                <option value="2029/2030">2029/2030</option>
-              </select>
-            </div>
-
-            {/* اختيار اسم المجمع */}
-            <div className="flex-1 w-full">
-              <label className="flex items-center gap-2 text-sm font-bold text-blue-900 mb-2">
-                <Building2 size={16} className="text-blue-500" />
-                اختيار اسم المجمع
-              </label>
-              <select 
-                value={complexName}
-                onChange={(e) => setComplexName(e.target.value)}
-                disabled={user.role !== 'admin'}
-                className={`w-full p-2.5 bg-slate-50/90 border border-slate-200 rounded-xl focus:ring-4 focus:ring-blue-500/15 focus:border-blue-500 focus:bg-white outline-none transition-all duration-200 text-slate-700 font-medium ${user.role !== 'admin' ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
-              >
-                {user.role === 'admin' && <option value="كل المجمعات">كل المجمعات</option>}
-                {COMPLEXES_LIST.map(c => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </div>
-
-            {/* زر الحفظ */}
-            <div className="w-full md:w-auto flex flex-col gap-2">
-              <motion.button 
-                whileHover={{ y: -2, scale: 1.03 }}
-                whileTap={{ scale: 0.96 }}
-                onClick={handleSave}
-                className="btn-shimmer w-full flex items-center justify-center gap-2 px-8 py-3 bg-gradient-to-l from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold rounded-xl transition-all shadow-md shadow-blue-600/20 hover:shadow-lg hover:shadow-blue-600/30 cursor-pointer"
-              >
-                OK
-              </motion.button>
-              {Object.keys(modifiedSheets).length > 0 && (
-                <button 
-                  onClick={async () => {
-                    try {
-                      // جلب الملف الأصلي
-                      
-      let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear);
-      if (!arrayBuffer) {
-        const response = await fetch('/data.xlsx');
-        arrayBuffer = await response.arrayBuffer();
-      }
-
-                      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
-                      
-                      // استبدال الشيتات المعدلة في الملف الأصلي
-                      Object.entries(modifiedSheets).forEach(([title, sheetData]: [string, any]) => {
-                        // تحديد اسم الشيت الأصلي
-                        const allCards = [...whiteCards, ...blueCards, 
-                          { name: 'بيانات الكادر الإداري', sheetName: 'إدارة المجمع' },
-                          { name: 'ادارة المجمع', sheetName: 'إدارة المجمع' },
-                          { name: 'إدارة المجمع', sheetName: 'إدارة المجمع' },
-                          { name: 'بيانات الإداريين', sheetName: 'اداريين دار القلم' },
-                          { name: 'بيانات الإداريات', sheetName: 'اداريات دار القلم' },
-                          { name: 'بيانات المعلمين', sheetName: 'المعلمين' },
-                          { name: 'ترتيب القدرات والتحصيلي', sheetName: 'القدرات والتحصيلي' },
-                          { name: 'قدرات', sheetName: 'القدرات والتحصيلي' },
-                          { name: 'تحصيلي', sheetName: 'القدرات والتحصيلي' },
-                          { name: 'الجميع', sheetName: 'القدرات والتحصيلي' },
-                          { name: 'الرخصة المهنية', sheetName: 'الرخصة المهنية' },
-                          { name: 'الطلاب والفصول', sheetName: 'إحصاء الطلاب' },
-                          { name: 'الاسنادات', sheetName: 'الاسنادات' },
-                          { name: 'الإسنادات', sheetName: 'الاسنادات' },
-                          { name: 'اسناد بنين ف1', sheetName: 'الاسنادات' },
-                          { name: 'اسناد البنات ف1', sheetName: 'الاسنادات' },
-                          { name: 'اسناد المعلمين', sheetName: 'الاسنادات' },
-                          { name: 'اسناد المعلمات', sheetName: 'الاسنادات' },
-                        ];
-                        
-                        const originalSheetName = allCards.find(c => c.name === title)?.sheetName;
-                        if (originalSheetName && workbook.Sheets[originalSheetName]) {
-                          // إنشاء شيت جديد بناءً على الداتا المعدلة
-                          const newWorksheet = XLSX.utils.aoa_to_sheet(sheetData.data);
-                          // استرجاع الدمج
-                          newWorksheet['!merges'] = sheetData.merges;
-                          // استبدال الشيت في الملف
-                          workbook.Sheets[originalSheetName] = newWorksheet;
-                        }
-                      });
-                      
-                      // تصدير وتنزيل الملف الجديد
-                      XLSX.writeFile(workbook, 'data.xlsx');
-                      showToast("تم تصدير ملف الإكسيل بنجاح!", 'success');
-                    } catch (error) {
-                      console.error("Export error:", error);
-                      showToast("حدث خطأ أثناء التصدير.", 'error');
-                    }
-                  }}
-                  className="btn-shimmer w-full flex items-center justify-center gap-2 px-8 py-3 bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold rounded-xl transition-all shadow-md shadow-emerald-600/20 hover:shadow-lg hover:shadow-emerald-600/30 active:scale-95 cursor-pointer"
-                >
-                  <Save size={18} />
-                  تصدير إكسيل
-                </button>
-              )}
-            </div>
-
-          </motion.div>
-
+        <main className="flex-1 flex flex-col w-full space-y-6">
           {/* منطقة العرض بعد الحفظ (اللوحة الرئيسية) */}
           {savedData && !activeSheet && (
             <motion.div 
               variants={containerVariants}
               initial="hidden"
               animate="show"
-              className="flex flex-col w-full mt-4 pb-12"
+              className="flex flex-col w-full mt-2 pb-12"
             >
-              
-              {/* البيانات المختارة (فوق البطاقات) */}
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={`${savedData.complex}_${savedData.year}`}
-                  variants={complexBannerVariants}
-                  initial="hidden"
-                  animate="show"
-                  exit="exit"
-                  className="w-full flex flex-col items-center justify-center glass-surface-strong banner-sheen pro-surface-card rounded-3xl shadow-[0_14px_40px_-16px_rgba(30,64,175,0.16)] border border-blue-100/90 p-8 mb-8 relative overflow-hidden"
-                >
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 rounded-full"
-                    style={{
-                      background:
-                        'radial-gradient(circle, rgba(59,130,246,0.14) 0%, rgba(56,189,248,0.08) 42%, transparent 72%)',
-                    }}
-                  />
-                  {savedData.complex === 'كل المجمعات' ? (
-                    <motion.img 
-                      initial={{ opacity: 0, scale: 0.9 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      transition={{ type: 'spring', stiffness: 280, damping: 22 }}
-                      src="/1000099843-removebg-preview.png" 
-                      alt="التنمية المتكاملة" 
-                      className="h-28 md:h-44 w-auto object-contain mb-6 drop-shadow-md logo-float relative z-10" 
-                    />
-                  ) : (
-                    <motion.img 
-                      initial={{ opacity: 0, scale: 0.9 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      transition={{ type: 'spring', stiffness: 280, damping: 22 }}
-                      src={COMPLEX_LOGOS[savedData.complex] || '/1000099845-removebg-preview.png'} 
-                      alt={savedData.complex} 
-                      className="h-28 md:h-44 w-auto object-contain mb-6 drop-shadow-md logo-float relative z-10" 
-                    />
-                  )}
-                  <h2 className="text-3xl md:text-5xl font-extrabold bg-gradient-to-l from-blue-950 via-blue-800 to-indigo-900 bg-clip-text text-transparent mb-4 text-center relative z-10">
-                    {savedData.complex}
-                  </h2>
-                  <div className="flex flex-wrap gap-4 items-center justify-center relative z-10">
-                    <div className="inline-flex items-center justify-center gap-2 bg-blue-50/90 text-blue-800 px-6 py-2 rounded-full text-lg md:text-xl font-bold shadow-xs border border-blue-200/80 tabular-nums-clean">
-                      <Calendar size={18} className="text-blue-600" />
-                      <span>العام الدراسي: {savedData.year}</span>
-                    </div>
-                  </div>
-                </motion.div>
-              </AnimatePresence>
-
               {/* عرض الفئات والبطاقات لكافة المجمعات */}
               <>
                 {/* أزرار اختيار الفئة (بيانات أو تقارير) */}
@@ -6069,7 +6060,51 @@ function App() {
                                   setShowAdminForm(false);
                                   setShowSupportForm(false);
                                   setShowClassStatsForm(false);
+                                  setShowActivityForm(false);
                                   setShowAssignmentsForm(true);
+                                } else if (
+                                  card.name === 'النشاط' ||
+                                  card.name === 'بطاقة النشاط' ||
+                                  card.name.includes('نشاط') ||
+                                  card.sheetName.includes('نشاط')
+                                ) {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(false);
+                                  setShowAdminForm(false);
+                                  setShowSupportForm(false);
+                                  setShowClassStatsForm(false);
+                                  setShowAssignmentsForm(false);
+                                  setShowClassroomSpacesForm(false);
+                                  setShowActivityForm(true);
+                                } else if (
+                                  card.name === 'مساحات الفصول' ||
+                                  card.name === 'مساحة الفصول' ||
+                                  card.name === 'بطاقة مساحات الفصول' ||
+                                  card.sheetName === 'مساحات الفصول'
+                                ) {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(false);
+                                  setShowAdminForm(false);
+                                  setShowSupportForm(false);
+                                  setShowClassStatsForm(false);
+                                  setShowAssignmentsForm(false);
+                                  setShowActivityForm(false);
+                                  setShowFinancialCustodyForm(false);
+                                  setShowClassroomSpacesForm(true);
+                                } else if (
+                                  card.name === 'العهدة المالية' ||
+                                  card.name === 'بطاقة العهدة المالية' ||
+                                  card.sheetName === 'العهدة المالية'
+                                ) {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(false);
+                                  setShowAdminForm(false);
+                                  setShowSupportForm(false);
+                                  setShowClassStatsForm(false);
+                                  setShowAssignmentsForm(false);
+                                  setShowActivityForm(false);
+                                  setShowClassroomSpacesForm(false);
+                                  setShowFinancialCustodyForm(true);
                                 } else {
                                   loadSheetData(card.name, card.sheetName);
                                 }
@@ -6270,6 +6305,39 @@ function App() {
               <AssignmentsScreen
                 key={`assign_${activeAcademicYear}_${user?.complex || complexName}`}
                 onBack={() => setShowAssignmentsForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
+
+            {/* شاشة بطاقة النشاط والبرامج الطلابية */}
+            {showActivityForm && (
+              <ActivityScreen
+                key={`activity_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowActivityForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
+
+            {/* شاشة بطاقة مساحات الفصول والمرافق */}
+            {showClassroomSpacesForm && (
+              <ClassroomSpacesScreen
+                key={`spaces_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowClassroomSpacesForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
+
+            {/* شاشة بطاقة العهدة المالية */}
+            {showFinancialCustodyForm && (
+              <FinancialCustodyScreen
+                key={`custody_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowFinancialCustodyForm(false)}
                 academicYear={activeAcademicYear}
                 complexName={user?.complex || complexName}
                 isAdmin={user?.role === 'admin'}

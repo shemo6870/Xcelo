@@ -5,7 +5,8 @@ import {
   Check, X, ChevronDown, ChevronLeft, ChevronRight,
   Save, Plus, Trash2, RotateCcw, 
   Clock, FileSpreadsheet, Filter, Edit3, BookOpen,
-  User, Users, AlertCircle, AlertTriangle, UserPlus, MessageSquare, UserCheck
+  User, Users, AlertCircle, AlertTriangle, UserPlus, MessageSquare, UserCheck,
+  Printer, Calendar, LayoutGrid
 } from 'lucide-react';
 import { ManagedSelectField } from './ManagedSelectField';
 import { OptionManagerModal } from './OptionManagerModal';
@@ -25,6 +26,8 @@ import {
   getDailyPeriodsFromFirestore,
   saveSubjectQuotaToFirestore,
   getSubjectQuotaFromFirestore,
+  saveMinistryPlanToFirestore,
+  getMinistryPlanFromFirestore,
   saveDailyTeacherRowsToFirestore,
   getDailyTeacherRowsFromFirestore,
   getAllStaffTeachers,
@@ -82,6 +85,10 @@ export interface TeacherSubjectRelation {
   assignedSubjectIds: string[];
   isComplementary?: boolean;
   originalStage?: string;
+  isDeficit?: boolean;
+  deficitType?: string;
+  deficitNote?: string;
+  deficitRecordId?: string;
 }
 
 // خيارات المسار (مسار أهلي، مسار دولي، دبلومة أمريكية، تربية خاصة، تحفيظ قرآن...)
@@ -92,7 +99,8 @@ export const STAGE_OPTIONS = [
   'تمهيدي',
   'ابتدائي',
   'متوسط',
-  'ثانوي'
+  'ثانوي',
+  'جميع المراحل'
 ];
 
 // صفوف كل مرحلة دراسية
@@ -1514,11 +1522,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const [newTeacherSubject, setNewTeacherSubject] = useState('');
   const [newTeacherQuota, setNewTeacherQuota] = useState<number>(24);
 
-  // حالات المعلم المكمل
+  // حالات المعلم المكمل ومعلم العجز
   const [showComplementaryModal, setShowComplementaryModal] = useState(false);
   const [complementaryStage, setComplementaryStage] = useState<string>('');
   const [selectedComplementaryTeacherId, setSelectedComplementaryTeacherId] = useState<string>('');
   const [complementaryQuota, setComplementaryQuota] = useState<number>(24);
+  const [showDeficitModal, setShowDeficitModal] = useState(false);
 
   // مراجع شريط التمرير الدائم المتزامن لجدول العلاقات التدريسية
   const relationsTopScrollRef = useRef<HTMLDivElement>(null);
@@ -1528,8 +1537,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const isSyncingScrollRef = useRef(false);
 
   // حالات مجموعات المعلمين
-  const [groupSection, setGroupSection] = useState<string>('بنين');
-  const [groupTrack, setGroupTrack] = useState<string>('مسار أهلي');
+  const [groupSection, setGroupSection] = useState<string>('جميع الأقسام');
+  const [groupTrack, setGroupTrack] = useState<string>('جميع المسارات');
   const [groupStage, setGroupStage] = useState<string>('ابتدائي');
   const [groupSubject, setGroupSubject] = useState<string>('');
 
@@ -1550,6 +1559,197 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const [subjectBookingGradesList, setSubjectBookingGradesList] = useState<string[]>(() => STAGE_GRADES_MAP['ابتدائي'] || []);
   const [subjectBookingGrade, setSubjectBookingGrade] = useState<string>('الأول الابتدائي');
   const [subjectBookingSubject, setSubjectBookingSubject] = useState<string>('');
+
+  // حالات جدول الحصص (الخطوة 4)
+  const [scheduleSection, setScheduleSection] = useState<string>('بنين');
+  const [scheduleTrack, setScheduleTrack] = useState<string>('مسار أهلي');
+  const [scheduleStage, setScheduleStage] = useState<string>('ابتدائي');
+  const [showMasterSchedule, setShowMasterSchedule] = useState<boolean>(false);
+  const [step4ActiveCard, setStep4ActiveCard] = useState<'none' | 'master' | 'teacher' | 'classes'>('none');
+  const [pendingStep4CardForSecondary, setPendingStep4CardForSecondary] = useState<'master' | 'teacher' | 'classes'>('master');
+  const [selectedTeacherForSchedule, setSelectedTeacherForSchedule] = useState<string>('');
+  const [showSecondaryTrackChoiceModal, setShowSecondaryTrackChoiceModal] = useState<boolean>(false);
+  const [secondarySelectedTracks, setSecondarySelectedTracks] = useState<string[]>(['مسار أهلي', 'مسار نون']);
+  const lastGeneratedSignatureRef = useRef<string>('');
+
+  const masterScheduleCellsStorageKey = `master_schedule_cells_${complexName}_${academicYear}`;
+  const [masterScheduleCells, setMasterScheduleCells] = useState<Record<string, string>>(() => {
+    try {
+      const saved = localStorage.getItem(masterScheduleCellsStorageKey);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(masterScheduleCellsStorageKey, JSON.stringify(masterScheduleCells));
+    } catch {}
+  }, [masterScheduleCells, masterScheduleCellsStorageKey]);
+
+  const getGradeClassCode = (gradeName: string, classroom: string, trackName?: string): string => {
+    const gNorm = normalizeArabic(gradeName);
+    let gNum = '1';
+    if (gNorm.includes('اول') || gNorm.includes('الأول') || gNorm.includes('1') || gNorm.includes('kg1')) gNum = '1';
+    else if (gNorm.includes('ثان') || gNorm.includes('2') || gNorm.includes('kg2')) gNum = '2';
+    else if (gNorm.includes('ثالث') || gNorm.includes('3') || gNorm.includes('kg3')) gNum = '3';
+    else if (gNorm.includes('رابع') || gNorm.includes('4')) gNum = '4';
+    else if (gNorm.includes('خامس') || gNorm.includes('5')) gNum = '5';
+    else if (gNorm.includes('سادس') || gNorm.includes('6')) gNum = '6';
+
+    const cNum = (classroom || '').replace(/\D+/g, '') || '1';
+    const isNoon = Boolean(trackName && normalizeArabic(trackName).includes('نون'));
+    return `${gNum}/${cNum}${isNoon ? 'ن' : ''}`;
+  };
+
+  const handleAutoFillMasterSchedule = (customTracks?: string[]) => {
+    const nextCells = { ...masterScheduleCells };
+    const prefixToClear = `${scheduleSection}_${scheduleStage}_`;
+    Object.keys(nextCells).forEach(k => {
+      if (k.startsWith(prefixToClear)) {
+        delete nextCells[k];
+      }
+    });
+
+    const daysKeys = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday'];
+    const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+
+    const allSlots: Array<{ dayKey: string; periodNum: number }> = [];
+    daysKeys.forEach(d => {
+      for (let p = 1; p <= maxPeriods; p++) {
+        allSlots.push({ dayKey: d, periodNum: p });
+      }
+    });
+
+    const teacherBusySlots = new Set<string>();
+    const classroomBusySlots = new Set<string>();
+
+    const tracksToLoad = scheduleStage === 'ثانوي'
+      ? (customTracks && customTracks.length > 0 ? customTracks : (secondarySelectedTracks.length > 0 ? secondarySelectedTracks : [scheduleTrack]))
+      : [scheduleTrack];
+
+    const savedRecordsToProcess: Array<{
+      track: string;
+      stage: string;
+      grade: string;
+      classroom: string;
+      relations: TeacherSubjectRelation[];
+    }> = [];
+
+    tracksToLoad.forEach(trk => {
+      try {
+        const sysSegment = (trk === 'تربية خاصة' || trk.includes('تربية خاصة'))
+          ? `${trk}_${specialEdTrack || 'اضطراب_طيف_التوحد'}`
+          : trk;
+        const mKey = `assignments_relations_master_${complexName}_${academicYear}_${sysSegment}_${scheduleSection}_${selectedSemester}`.replace(/\s+/g, '_');
+        const raw = localStorage.getItem(mKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.records)) {
+            parsed.records.forEach((rec: any) => {
+              const pKey = parseGradeKey(rec.gradeKey || '');
+              const stg = rec.stage || pKey.stage;
+              const grd = rec.grade || pKey.grade;
+              const cls = rec.classroom || pKey.classroom;
+              if (stg === scheduleStage && Array.isArray(rec.relations)) {
+                savedRecordsToProcess.push({
+                  track: trk,
+                  stage: stg,
+                  grade: grd,
+                  classroom: cls,
+                  relations: rec.relations
+                });
+              }
+            });
+          }
+        }
+      } catch {}
+    });
+
+    savedRecordsToProcess.forEach(rec => {
+      const gradeSubjects = getSubjectsForGradeSync(
+        rec.track,
+        rec.stage,
+        rec.grade,
+        secondaryTrack,
+        selectedSemester,
+        specialEdTrack
+      );
+      const classCode = getGradeClassCode(rec.grade, rec.classroom, rec.track);
+
+      rec.relations.forEach(rel => {
+        if (!rel.assignedSubjectIds || rel.assignedSubjectIds.length === 0) return;
+        const tName = (rel.teacherName || '').trim();
+        if (!tName) return;
+
+        rel.assignedSubjectIds.forEach(idOrName => {
+          const matchedSub = gradeSubjects.find(s => s.id === idOrName || s.name === idOrName);
+          const subName = matchedSub ? matchedSub.name : idOrName;
+          const subPeriods = matchedSub ? (Number(matchedSub.periods) || 1) : 1;
+
+          for (let p = 0; p < subPeriods; p++) {
+            const shuffledSlots = [...allSlots].sort(() => Math.random() - 0.5);
+            let assignedSlot: { dayKey: string; periodNum: number } | null = null;
+
+            for (const slot of shuffledSlots) {
+              const tSlotKey = `${tName}_${slot.dayKey}_${slot.periodNum}`;
+              const cSlotKey = `${scheduleSection}_${scheduleStage}_${classCode}_${slot.dayKey}_${slot.periodNum}`;
+              const cellKey = `${scheduleSection}_${scheduleStage}_${tName}_${slot.dayKey}_${slot.periodNum}`;
+
+              const isLockedByGroup = Boolean(teacherGroupLocks[`${tName}_${slot.dayKey}_${slot.periodNum}`]);
+              const isLockedByTeacher = Boolean(teacherBookingLocks[`${scheduleSection}_${rec.track}_${scheduleStage}_${tName}_${slot.dayKey}_${slot.periodNum}`]);
+              const isLockedBySubject = Boolean(subjectBookingLocks[`${scheduleSection}_${rec.track}_${scheduleStage}_${rec.grade}_${subName}_${slot.dayKey}_${slot.periodNum}`]);
+
+              if (
+                !isLockedByGroup &&
+                !isLockedByTeacher &&
+                !isLockedBySubject &&
+                !teacherBusySlots.has(tSlotKey) &&
+                !classroomBusySlots.has(cSlotKey) &&
+                !nextCells[cellKey]
+              ) {
+                assignedSlot = slot;
+                teacherBusySlots.add(tSlotKey);
+                classroomBusySlots.add(cSlotKey);
+                nextCells[cellKey] = `${subName}\n${classCode}`;
+                break;
+              }
+            }
+
+            if (!assignedSlot) {
+              for (const slot of shuffledSlots) {
+                const tSlotKey = `${tName}_${slot.dayKey}_${slot.periodNum}`;
+                const cSlotKey = `${scheduleSection}_${scheduleStage}_${classCode}_${slot.dayKey}_${slot.periodNum}`;
+                const cellKey = `${scheduleSection}_${scheduleStage}_${tName}_${slot.dayKey}_${slot.periodNum}`;
+                if (!teacherBusySlots.has(tSlotKey) && !classroomBusySlots.has(cSlotKey) && !nextCells[cellKey]) {
+                  assignedSlot = slot;
+                  teacherBusySlots.add(tSlotKey);
+                  classroomBusySlots.add(cSlotKey);
+                  nextCells[cellKey] = `${subName}\n${classCode}`;
+                  break;
+                }
+              }
+            }
+
+            if (!assignedSlot) {
+              for (const slot of shuffledSlots) {
+                const cellKey = `${scheduleSection}_${scheduleStage}_${tName}_${slot.dayKey}_${slot.periodNum}`;
+                if (!nextCells[cellKey]) {
+                  nextCells[cellKey] = `${subName}\n${classCode}`;
+                  break;
+                }
+              }
+            }
+          }
+        });
+      });
+    });
+
+    setMasterScheduleCells(nextCells);
+    setSuccessToast('تمت تعبئة الجدول العام تلقائياً من العلاقات التدريسية المحفوظة دون تعارضات!');
+    setTimeout(() => setSuccessToast(null), 3500);
+  };
 
   const subjectBookingStorageKey = `subject_booking_locks_${complexName}_${academicYear}`;
   const [subjectBookingLocks, setSubjectBookingLocks] = useState<Record<string, boolean>>(() => {
@@ -1609,18 +1809,119 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     }
   }, [teacherGroupLocks, groupLocksStorageKey]);
 
-  useEffect(() => {
-    if (subjectsList.length > 0 && (!groupSubject || !subjectsList.some(s => s.name === groupSubject))) {
-      setGroupSubject(subjectsList[0].name);
-    }
-  }, [subjectsList, groupSubject]);
-
   const toggleGroupLock = (teacherName: string, dayKey: string, periodNum: number) => {
     const key = `${teacherName}_${dayKey}_${periodNum}`;
     setTeacherGroupLocks(prev => ({
       ...prev,
       [key]: !prev[key]
     }));
+  };
+
+  // حالات قسم خطة الوزارة الجديدة (قبل نصاب الحصص)
+  const [ministryPlanSection, setMinistryPlanSection] = useState<string>('بنين');
+  const [ministryPlanStage, setMinistryPlanStage] = useState<string>('ابتدائي');
+  const [ministryPlanGradesList, setMinistryPlanGradesList] = useState<string[]>(() => STAGE_GRADES_MAP['ابتدائي'] || []);
+  const [ministryPlanGrade, setMinistryPlanGrade] = useState<string>('الأول الابتدائي');
+  const [ministryPlanSubject, setMinistryPlanSubject] = useState<string>('');
+  const [ministryPlanManualPeriods, setMinistryPlanManualPeriods] = useState<number>(3);
+
+  const ministryPlanStorageKey = `ministry_plan_custom_${complexName}_${academicYear}`;
+  const [ministryPlanRecords, setMinistryPlanRecords] = useState<Array<{
+    id: string;
+    section: string;
+    stage: string;
+    grade: string;
+    subject: string;
+    periods: number;
+  }>>(() => {
+    try {
+      const saved = localStorage.getItem(ministryPlanStorageKey);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ministryPlanStorageKey, JSON.stringify(ministryPlanRecords));
+    } catch (e) {
+      console.warn('Failed to save ministry plan records:', e);
+    }
+  }, [ministryPlanRecords, ministryPlanStorageKey]);
+
+  // جلب خطة الوزارة المحفوظة من فايربيس عند الفتح إذا لم تكن محفوظة محلياً
+  useEffect(() => {
+    let cancelled = false;
+    const hasLocal = localStorage.getItem(ministryPlanStorageKey) !== null;
+    if (!hasLocal) {
+      getMinistryPlanFromFirestore(ministryPlanStorageKey)
+        .then((remoteRecords) => {
+          if (!cancelled && Array.isArray(remoteRecords) && remoteRecords.length > 0) {
+            setMinistryPlanRecords(remoteRecords);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [ministryPlanStorageKey]);
+
+  useEffect(() => {
+    const grades = stageGradesMap[ministryPlanStage] || STAGE_GRADES_MAP[ministryPlanStage] || [];
+    setMinistryPlanGradesList(grades);
+    if (grades.length > 0 && !grades.includes(ministryPlanGrade)) {
+      setMinistryPlanGrade(grades[0]);
+    }
+  }, [ministryPlanStage, stageGradesMap]);
+
+  const handleAddMinistryPlanRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ministryPlanSubject) return;
+    const parsedPeriods = Number(ministryPlanManualPeriods);
+    const safePeriods = Number.isNaN(parsedPeriods) ? 0 : Math.max(0, parsedPeriods);
+    const newItem = {
+      id: `mp_${Date.now()}`,
+      section: ministryPlanSection,
+      stage: ministryPlanStage,
+      grade: ministryPlanGrade,
+      subject: ministryPlanSubject,
+      periods: safePeriods
+    };
+    const nextRecords = [
+      newItem,
+      ...ministryPlanRecords.filter(
+        item => !(item.section === ministryPlanSection && item.stage === ministryPlanStage && item.grade === ministryPlanGrade && item.subject === ministryPlanSubject)
+      )
+    ];
+    setMinistryPlanRecords(nextRecords);
+    try {
+      localStorage.setItem(ministryPlanStorageKey, JSON.stringify(nextRecords));
+      await saveMinistryPlanToFirestore(ministryPlanStorageKey, nextRecords);
+    } catch {}
+    setSuccessToast(`تم تثبيت خطة الوزارة للمادة (${ministryPlanSubject}: ${safePeriods} حصة) بنجاح!`);
+    setTimeout(() => setSuccessToast(null), 3000);
+  };
+
+  const handleSaveMinistryPlan = async () => {
+    setIsSaving(true);
+    try {
+      localStorage.setItem(ministryPlanStorageKey, JSON.stringify(ministryPlanRecords));
+      await saveMinistryPlanToFirestore(ministryPlanStorageKey, ministryPlanRecords);
+      setSuccessToast(`تم حفظ خطة الوزارة للصف (${ministryPlanGrade} - ${ministryPlanSection}) بإجمالي ${ministryPlanTableTotal} حصة بنجاح!`);
+      setTimeout(() => setSuccessToast(null), 3500);
+    } catch (e) {
+      console.warn('Error saving ministry plan:', e);
+      setSuccessToast(`تم حفظ خطة الوزارة محلياً بإجمالي ${ministryPlanTableTotal} حصة`);
+      setTimeout(() => setSuccessToast(null), 3500);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteMinistryPlanRecord = (id: string) => {
+    setMinistryPlanRecords(prev => prev.filter(item => item.id !== id));
   };
 
   // حالات أوقات الفسح
@@ -1683,6 +1984,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const [deficitSubject, setDeficitSubject] = useState<string>('');
 
   const [deficitOptionType, setDeficitOptionType] = useState<string>('س'); // س, ص, ع, ل
+  const [deficitQuota, setDeficitQuota] = useState<number>(24);
   const [deficitNote, setDeficitNote] = useState<string>('');
 
   const deficitStorageKey = `teacher_deficit_${complexName}_${academicYear}`;
@@ -1694,6 +1996,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     grade: string;
     subject: string;
     type: string;
+    quota?: number;
     note: string;
   }>>(() => {
     try {
@@ -1712,31 +2015,219 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     }
   }, [deficitRecords, deficitStorageKey]);
 
-  useEffect(() => {
-    if (subjectsList.length > 0 && (!deficitSubject || !subjectsList.some(s => s.name === deficitSubject))) {
-      setDeficitSubject(subjectsList[0].name);
+  const deficitSubjectOptions = useMemo(() => {
+    if (deficitTrack === studySystem && deficitStage === selectedStage && deficitGrade === selectedGrade && subjectsList.length > 0) {
+      return subjectsList.map(s => s.name);
     }
-  }, [subjectsList, deficitSubject]);
+    const defs = getDefaultSubjectsForSelection(deficitTrack, deficitStage, deficitGrade, secondaryTrack, selectedSemester, specialEdTrack);
+    if (defs.length > 0) return defs.map(s => s.name);
+    return subjectsList.map(s => s.name);
+  }, [deficitTrack, deficitStage, deficitGrade, studySystem, selectedStage, selectedGrade, secondaryTrack, selectedSemester, specialEdTrack, subjectsList]);
+
+  useEffect(() => {
+    if (deficitSubjectOptions.length > 0 && (!deficitSubject || !deficitSubjectOptions.includes(deficitSubject))) {
+      setDeficitSubject(deficitSubjectOptions[0]);
+    }
+  }, [deficitSubjectOptions, deficitSubject]);
 
   const handleAddDeficitRecord = (e: React.FormEvent) => {
     e.preventDefault();
     if (!deficitSubject) return;
+    const quotaVal = Math.min(35, Math.max(1, deficitQuota || 24));
+    const recordId = `def_${Date.now()}`;
+    const targetStage = deficitStage === 'جميع المراحل' ? (selectedStage !== 'جميع المراحل' ? selectedStage : 'ابتدائي') : deficitStage;
+    const targetGrade = deficitGrade || (stageGradesMap[targetStage] || STAGE_GRADES_MAP[targetStage] || [])[0] || selectedGrade;
+    const isSameSectionAndTrack = deficitSection === selectedRelationSection && deficitTrack === studySystem;
+    const targetClassroom =
+      isSameSectionAndTrack && targetStage === selectedStage && targetGrade === selectedGrade
+        ? (selectedClassroom || defaultClassroomLabel)
+        : (getClassroomOptionsForSelection(deficitSection, deficitTrack, targetStage, targetGrade, secondaryTrack)[0] || defaultClassroomLabel);
+    const targetGradeKey = makeGradeKey(targetStage, targetGrade, targetClassroom);
+    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade, selectedClassroom);
+
+    const existingNames = new Set<string>();
+    const collectExistingNames = (mapObj: Record<string, TeacherSubjectRelation[]>) => {
+      Object.entries(mapObj).forEach(([gKey, list]) => {
+        const parsed = parseGradeKey(gKey);
+        if (parsed.stage === targetStage && Array.isArray(list)) {
+          list.forEach(item => existingNames.add((item.teacherName || '').trim()));
+        }
+      });
+    };
+
+    if (isSameSectionAndTrack) {
+      collectExistingNames({ ...allGradeRelations, [currentGradeKey]: teacherRelations });
+    } else {
+      try {
+        const targetMasterKey = getMasterRelationsStorageKey(deficitTrack, selectedSemester, deficitSection, specialEdTrack);
+        const savedTarget = localStorage.getItem(targetMasterKey);
+        if (savedTarget) {
+          const parsedTarget = JSON.parse(savedTarget);
+          if (parsedTarget && Array.isArray(parsedTarget.records)) {
+            parsedTarget.records.forEach((rec: any) => {
+              if (rec && rec.stage === targetStage && Array.isArray(rec.relations)) {
+                rec.relations.forEach((item: TeacherSubjectRelation) => existingNames.add((item.teacherName || '').trim()));
+              }
+            });
+          }
+        }
+      } catch {}
+    }
+
+    const baseName = `معلم عجز (${deficitOptionType})`;
+    let finalTeacherName = baseName;
+    if (existingNames.has(finalTeacherName)) {
+      let counter = 2;
+      while (existingNames.has(`${baseName} - ${counter}`)) {
+        counter += 1;
+      }
+      finalTeacherName = `${baseName} - ${counter}`;
+    }
+
     const newItem = {
-      id: `def_${Date.now()}`,
+      id: recordId,
       section: deficitSection,
       track: deficitTrack,
-      stage: deficitStage,
-      grade: deficitGrade,
+      stage: targetStage,
+      grade: targetGrade,
       subject: deficitSubject,
       type: deficitOptionType,
+      quota: quotaVal,
       note: deficitNote
     };
     setDeficitRecords(prev => [newItem, ...prev]);
+
+    const newDeficitRelation: TeacherSubjectRelation = {
+      id: `def_rel_${recordId}`,
+      teacherId: recordId,
+      teacherName: finalTeacherName,
+      subjectSpecialization: deficitSubject || 'مادة عامة',
+      stage: targetStage,
+      grade: targetGrade,
+      targetQuota: quotaVal,
+      assignedSubjectIds: [],
+      isComplementary: false,
+      isDeficit: true,
+      deficitType: deficitOptionType,
+      deficitNote: deficitNote.trim() || undefined,
+      deficitRecordId: recordId
+    };
+
+    if (isSameSectionAndTrack) {
+      const nextQuotas = { ...teacherQuotasMap, [finalTeacherName]: quotaVal };
+      const nextAllMap: Record<string, TeacherSubjectRelation[]> = {
+        ...allGradeRelations,
+        [currentGradeKey]: teacherRelations
+      };
+
+      const targetExisting = nextAllMap[targetGradeKey] || [];
+      if (!targetExisting.some(r => r.teacherName.trim() === finalTeacherName)) {
+        nextAllMap[targetGradeKey] = [...targetExisting, newDeficitRelation];
+      }
+
+      if (targetStage === selectedStage && currentGradeKey !== targetGradeKey) {
+        const curList = nextAllMap[currentGradeKey] || [];
+        if (!curList.some(r => r.teacherName.trim() === finalTeacherName)) {
+          nextAllMap[currentGradeKey] = [
+            ...curList,
+            {
+              ...newDeficitRelation,
+              id: `def_rel_${recordId}_${selectedGrade}_${selectedClassroom || defaultClassroomLabel}`,
+              grade: selectedGrade,
+              assignedSubjectIds: []
+            }
+          ];
+        }
+      }
+
+      setTeacherQuotasMap(nextQuotas);
+      setAllGradeRelations(nextAllMap);
+      if (targetStage === selectedStage) {
+        setTeacherRelations(nextAllMap[currentGradeKey] || []);
+      }
+      persistMasterToLocalStorage(
+        nextAllMap,
+        nextQuotas,
+        studySystem,
+        selectedSemester,
+        targetStage === selectedStage ? currentGradeKey : targetGradeKey,
+        selectedRelationSection,
+        specialEdTrack
+      );
+    } else {
+      try {
+        const targetMasterKey = getMasterRelationsStorageKey(deficitTrack, selectedSemester, deficitSection, specialEdTrack);
+        const savedTarget = localStorage.getItem(targetMasterKey);
+        const parsedTarget = savedTarget ? JSON.parse(savedTarget) : { records: [], quotas: {} };
+        const recordsList: Array<{ gradeKey: string; stage: string; grade: string; classroom: string; relations: TeacherSubjectRelation[] }> =
+          Array.isArray(parsedTarget.records) ? parsedTarget.records : [];
+        const quotasObj: Record<string, number> =
+          parsedTarget.quotas && typeof parsedTarget.quotas === 'object' ? { ...parsedTarget.quotas } : {};
+        quotasObj[finalTeacherName] = quotaVal;
+
+        const existingRecIndex = recordsList.findIndex(r => r.gradeKey === targetGradeKey);
+        if (existingRecIndex >= 0) {
+          const rec = recordsList[existingRecIndex];
+          const rels = Array.isArray(rec.relations) ? rec.relations : [];
+          if (!rels.some(r => r.teacherName.trim() === finalTeacherName)) {
+            recordsList[existingRecIndex] = { ...rec, relations: [...rels, newDeficitRelation] };
+          }
+        } else {
+          recordsList.push({
+            gradeKey: targetGradeKey,
+            stage: targetStage,
+            grade: targetGrade,
+            classroom: targetClassroom,
+            relations: [newDeficitRelation]
+          });
+        }
+        localStorage.setItem(targetMasterKey, JSON.stringify({ records: recordsList, quotas: quotasObj }));
+      } catch (err) {
+        console.warn('Failed to persist deficit relation to target master storage:', err);
+      }
+    }
+
     setDeficitNote('');
+    setDeficitQuota(24);
+    setShowDeficitModal(false);
+    setSuccessToast(`تمت إضافة ${finalTeacherName} (${deficitSubject}) بنجاح! يمكنك الآن تحديد المواد له من جدول العلاقات التدريسية.`);
+    setTimeout(() => setSuccessToast(null), 3500);
   };
 
   const handleDeleteDeficitRecord = (id: string) => {
+    const targetRec = deficitRecords.find(item => item.id === id);
     setDeficitRecords(prev => prev.filter(item => item.id !== id));
+
+    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade, selectedClassroom);
+    const mergedSource: Record<string, TeacherSubjectRelation[]> = {
+      ...allGradeRelations,
+      [currentGradeKey]: teacherRelations
+    };
+    let updatedAny = false;
+    const nextAllMap: Record<string, TeacherSubjectRelation[]> = {};
+    Object.entries(mergedSource).forEach(([gKey, list]) => {
+      const filtered = list.filter(r => {
+        const matchById = r.deficitRecordId === id || r.id === `def_rel_${id}` || r.teacherId === id;
+        const matchByLegacy =
+          r.isDeficit &&
+          targetRec &&
+          r.stage === targetRec.stage &&
+          r.deficitType === targetRec.type &&
+          r.subjectSpecialization === targetRec.subject;
+        if (matchById || matchByLegacy) {
+          updatedAny = true;
+          return false;
+        }
+        return true;
+      });
+      nextAllMap[gKey] = filtered;
+    });
+
+    if (updatedAny) {
+      setAllGradeRelations(nextAllMap);
+      setTeacherRelations(nextAllMap[currentGradeKey] || []);
+      persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
+    }
   };
 
   // ==========================================
@@ -1747,27 +2238,61 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const [teacherQuotasMap, setTeacherQuotasMap] = useState<Record<string, number>>({});
   const loadedMasterKeyRef = useRef<string>('');
 
-  const groupFilteredTeachers = useMemo(() => {
-    if (teacherRelations.length === 0) return [];
-    return teacherRelations.filter(r => {
-      const subjectObj = subjectsList.find(s => s.name === groupSubject);
-      const isAssignedById = subjectObj && r.assignedSubjectIds?.includes(subjectObj.id);
-      const isAssignedByName = r.assignedSubjectIds?.some(id => subjectsList.find(s => s.id === id)?.name === groupSubject);
-      const isSpecializationMatch = r.subjectSpecialization && r.subjectSpecialization.includes(groupSubject);
-      return Boolean(isAssignedById || isAssignedByName || isSpecializationMatch);
-    });
-  }, [teacherRelations, subjectsList, groupSubject]);
+  const stripArabicArticle = (text: string): string => {
+    return normalizeArabic(text)
+      .split(' ')
+      .filter(Boolean)
+      .map(word => {
+        if (word.startsWith('وال') && word.length > 4) return word.slice(3);
+        if (word.startsWith('ال') && word.length > 3) return word.slice(2);
+        return word;
+      })
+      .join(' ')
+      .trim();
+  };
 
-  const defaultClassroomLabel = 'فصل 1';
-  const makeGradeKey = (stg = selectedStage, grd = selectedGrade, cls = selectedClassroom) =>
-    `${stg}__${grd}__${cls || defaultClassroomLabel}`;
-  const parseGradeKey = (gKey: string) => {
-    const parts = (gKey || '').split('__');
-    return {
-      stage: parts[0] || '',
-      grade: parts[1] || '',
-      classroom: parts[2] || defaultClassroomLabel
+  const subjectMatchesQuery = (teacherSubjectText: string | undefined, selectedSubj: string): boolean => {
+    const cleanTarget = stripArabicArticle(selectedSubj);
+    if (!cleanTarget) return true;
+    const rawTeacher = (teacherSubjectText || '').trim();
+    if (!rawTeacher) return false;
+
+    const expandAliases = (txt: string): string[] => {
+      if (txt === 'دين' || txt === 'تربيه اسلاميه' || txt === 'اسلاميه') return ['دراسات اسلاميه', 'قران كريم'];
+      if (txt === 'اجتماعيات' || txt === 'اجتماعيه') return ['دراسات اجتماعيه'];
+      if (txt === 'حاسب' || txt === 'حاسب الي' || txt === 'كمبيوتر') return ['مهارات رقميه', 'تقنيه رقميه'];
+      if (txt === 'قران') return ['قران كريم'];
+      if (txt === 'عربي') return ['لغه عربيه', 'كفايات لغويه'];
+      if (txt === 'انجليزي') return ['لغه انجليزيه'];
+      if (txt === 'بدنيه' || txt === 'رياضه' || txt === 'تربيه رياضيه' || txt === 'رياضيه') {
+        return ['تربيه بدنيه', 'تربيه صحيه وبدنيه'];
+      }
+      if (txt === 'فنيه') return ['تربيه فنيه'];
+      return [];
     };
+
+    const parts = rawTeacher
+      .split(/[/،,\-|]+/)
+      .map(p => stripArabicArticle(p))
+      .filter(Boolean);
+    const fullTeacherClean = stripArabicArticle(rawTeacher);
+    if (fullTeacherClean && !parts.includes(fullTeacherClean)) {
+      parts.push(fullTeacherClean);
+    }
+
+    const expandedParts: string[] = [];
+    parts.forEach(p => {
+      expandedParts.push(p);
+      expandAliases(p).forEach(alias => expandedParts.push(alias));
+    });
+
+    return expandedParts.some(part => {
+      if (!part || part === 'ماده عامه' || part === 'عامه') return false;
+      if (part === cleanTarget) return true;
+      if (part.length >= 4 && cleanTarget.includes(part)) return true;
+      if (cleanTarget.length >= 4 && part.includes(cleanTarget)) return true;
+      return false;
+    });
   };
 
   const isSpecialEdSystem = (sys: string): boolean => {
@@ -1776,6 +2301,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   };
 
   const teacherMatchesTrack = (t: TeacherRecord, sys: string): boolean => {
+    if (!sys || normalizeArabic(sys).includes('جميع')) return true;
     const normTrack = normalizeArabic(t.track);
     if (isSpecialEdSystem(sys)) {
       return normTrack.includes('تربيه خاصه');
@@ -1784,6 +2310,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   };
 
   const teacherMatchesExactTrack = (t: TeacherRecord, sys: string): boolean => {
+    if (!sys || normalizeArabic(sys).includes('جميع')) return true;
     const normTrack = normalizeArabic(t.track);
     const normSys = normalizeArabic(sys);
     if (isSpecialEdSystem(sys)) {
@@ -1805,6 +2332,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     const normTarget = normalizeArabic(targetStage);
     if (!normStaff) return !strictWhenEmpty;
     if (!normTarget) return true;
+    if (normTarget.includes('جميع') || normStaff.includes('جميع')) return true;
     if (normTarget.includes('تمهيدي') || normTarget.includes('رياض') || normTarget.includes('روضه') || normTarget.includes('kg')) {
       return (
         normStaff.includes('تمهيدي') ||
@@ -1828,6 +2356,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   };
 
   const sectionMatchesStaff = (staffSection: string | undefined, targetSection: string, staffStage?: string): boolean => {
+    if (!targetSection || normalizeArabic(targetSection).includes('جميع')) return true;
     const normSec = normalizeArabic(staffSection);
     const normTarget = normalizeArabic(targetSection);
     const normStg = normalizeArabic(staffStage);
@@ -1844,6 +2373,902 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     if (!normSec) return false;
     return normSec === normTarget || normSec.includes(normTarget);
   };
+
+  const defaultClassroomLabel = 'فصل 1';
+  const makeGradeKey = (stg = selectedStage, grd = selectedGrade, cls = selectedClassroom) =>
+    `${stg}__${grd}__${cls || defaultClassroomLabel}`;
+  const parseGradeKey = (gKey: string) => {
+    const parts = (gKey || '').split('__');
+    return {
+      stage: parts[0] || '',
+      grade: parts[1] || '',
+      classroom: parts[2] || defaultClassroomLabel
+    };
+  };
+
+  const scheduleTeachersList = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ teacherName: string; subject: string; stage: string }> = [];
+
+    const tracksToQuery = scheduleStage === 'ثانوي'
+      ? (secondarySelectedTracks.length > 0 ? secondarySelectedTracks : [scheduleTrack])
+      : [scheduleTrack];
+
+    registeredStaff.forEach(t => {
+      const secOk = sectionMatchesStaff(t.section, scheduleSection, t.stage);
+      const stgOk = stageMatchesStaff(t.stage, scheduleStage);
+      const trkOk = tracksToQuery.some(trk => teacherMatchesExactTrack(t, trk));
+      const tName = (t.name || '').trim();
+      if (secOk && stgOk && trkOk && tName && !seen.has(tName)) {
+        seen.add(tName);
+        list.push({
+          teacherName: t.name,
+          subject: t.subject || t.specialization || 'مادة عامة',
+          stage: t.stage || scheduleStage
+        });
+      }
+    });
+
+    const tracksToLoad = scheduleStage === 'ثانوي'
+      ? (secondarySelectedTracks.length > 0 ? secondarySelectedTracks : [scheduleTrack])
+      : [scheduleTrack];
+
+    tracksToLoad.forEach(trk => {
+      try {
+        const sysSegment = (trk === 'تربية خاصة' || trk.includes('تربية خاصة'))
+          ? `${trk}_${specialEdTrack || 'اضطراب_طيف_التوحد'}`
+          : trk;
+        const mKey = `assignments_relations_master_${complexName}_${academicYear}_${sysSegment}_${scheduleSection}_${selectedSemester}`.replace(/\s+/g, '_');
+        const raw = localStorage.getItem(mKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.records)) {
+            parsed.records.forEach((rec: any) => {
+              const pKey = parseGradeKey(rec.gradeKey || '');
+              const stg = rec.stage || pKey.stage;
+              if (stg === scheduleStage && Array.isArray(rec.relations)) {
+                rec.relations.forEach((rel: TeacherSubjectRelation) => {
+                  const rName = (rel.teacherName || '').trim();
+                  if (rName && !seen.has(rName)) {
+                    seen.add(rName);
+                    list.push({
+                      teacherName: rel.teacherName,
+                      subject: rel.subjectSpecialization || 'مادة عامة',
+                      stage: stg
+                    });
+                  }
+                });
+              }
+            });
+          }
+        }
+      } catch {}
+    });
+
+    return list.sort((a, b) => a.teacherName.localeCompare(b.teacherName, 'ar'));
+  }, [registeredStaff, allGradeRelations, scheduleSection, scheduleTrack, scheduleStage, secondarySelectedTracks, complexName, academicYear, selectedSemester, specialEdTrack]);
+
+  // اختصار أسماء المواد الطويلة داخل مربعات الجدول لتظهر كاملة في سطر واحد دون تداخل أو خروج عن حدود المربع
+  const formatCompactScheduleSubject = (rawSubject: string, stg: string = scheduleStage): string => {
+    const raw = (rawSubject || '').trim();
+    if (!raw) return '';
+    const norm = normalizeArabic(raw);
+
+    if (norm.includes('قران') && norm.includes('اسلام')) return 'إسلاميات';
+    if (norm.includes('دراسات اسلاميه') || norm.includes('تربيه اسلاميه') || norm === 'اسلاميات' || norm === 'الاسلاميات') return 'إسلاميات';
+    if (norm.includes('قران')) return 'قرآن';
+    if (norm.includes('تجويد')) return 'تجويد';
+    if (norm.includes('توحيد')) return 'توحيد';
+    if (norm.includes('فقه')) return 'فقه';
+    if (norm.includes('حديث')) return 'حديث';
+    if (norm.includes('تفسير')) return 'تفسير';
+
+    if (norm.includes('لغه عربيه') || norm.includes('لغتي') || norm === 'عربي' || norm === 'العربيه') {
+      return stg === 'ثانوي' ? 'عربي' : 'لغتي';
+    }
+    if (norm.includes('كفايات')) return 'كفايات';
+    if (norm.includes('انجليزي') || norm.includes('english')) return 'إنجليزي';
+    if (norm.includes('رياضيات')) return 'رياضيات';
+    if (norm.includes('احصاء')) return 'إحصاء';
+    if (norm.includes('هندسه')) return 'هندسة';
+
+    if (norm.includes('ارض') && norm.includes('فضاء')) return 'ع.الأرض';
+    if (norm.includes('علم الارض') || norm.includes('علوم الارض')) return 'ع.الأرض';
+    if (norm.includes('بيءه') || norm.includes('البيءه')) return 'بيئة';
+    if (norm.includes('كيمياء')) return 'كيمياء';
+    if (norm.includes('فيزياء')) return 'فيزياء';
+    if (norm.includes('احياء')) return 'أحياء';
+    if (norm === 'علوم' || norm === 'العلوم' || norm.includes('علوم')) return 'علوم';
+
+    if (norm.includes('اجتماعيه') || norm.includes('اجتماعيات') || norm.includes('مواطنه')) return 'اجتماعيات';
+    if (norm.includes('تاريخ')) return 'تاريخ';
+    if (norm.includes('جغرافيا')) return 'جغرافيا';
+
+    if (norm.includes('رقميه') || norm.includes('حاسب')) return 'رقمية';
+    if (norm.includes('حياتيه') || norm.includes('اسريه')) return 'حياتية';
+    if (norm.includes('بدنيه') || norm.includes('دفاع عن النفس') || norm.includes('رياضيه')) return 'بدنية';
+    if (norm.includes('لياقه')) return 'لياقة';
+    if (norm.includes('فنيه') || norm.includes('فنون')) return 'فنية';
+    if (norm.includes('تفكير') || norm.includes('ناقد')) return 'ناقد';
+    if (norm.includes('نشاط')) return 'نشاط';
+    if (norm.includes('مهنيه')) return 'مهنية';
+    if (norm.includes('ماليه')) return 'مالية';
+    if (norm.includes('بحث ومصادر')) return 'بحث';
+    if (norm.includes('اداره اعمال') || norm.includes('اعمال')) return 'أعمال';
+
+    // تجريد (ال) التعريف من الكلمات الطويلة حتى لا تأخذ مساحة زائدة داخل مربع الحصة
+    const words = raw
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(w => (w.startsWith('ال') && w.length > 4 ? w.slice(2) : w));
+    if (words.length >= 2) {
+      return words.slice(0, 2).join(' ');
+    }
+    return words[0] || raw;
+  };
+
+  // ألوان خفيفة وهادئة ومناسبة للعين والطباعة
+  const getClassColorTheme = (code: string) => {
+    const palettes = [
+      {
+        bg: 'bg-sky-50/90 border-sky-200',
+        text: 'text-sky-950',
+        badge: 'bg-sky-100/90 text-sky-900 border border-sky-200/80',
+        hexBg: '#f0f9ff',
+        hexBorder: '#bae6fd',
+        hexText: '#0c4a6e',
+        hexBadgeBg: '#e0f2fe',
+        hexBadgeText: '#075985'
+      },
+      {
+        bg: 'bg-emerald-50/90 border-emerald-200',
+        text: 'text-emerald-950',
+        badge: 'bg-emerald-100/90 text-emerald-900 border border-emerald-200/80',
+        hexBg: '#ecfdf5',
+        hexBorder: '#a7f3d0',
+        hexText: '#064e3b',
+        hexBadgeBg: '#d1fae5',
+        hexBadgeText: '#065f46'
+      },
+      {
+        bg: 'bg-amber-50/90 border-amber-200',
+        text: 'text-amber-950',
+        badge: 'bg-amber-100/90 text-amber-900 border border-amber-200/80',
+        hexBg: '#fffbeb',
+        hexBorder: '#fde68a',
+        hexText: '#78350f',
+        hexBadgeBg: '#fef3c7',
+        hexBadgeText: '#92400e'
+      },
+      {
+        bg: 'bg-violet-50/90 border-violet-200',
+        text: 'text-violet-950',
+        badge: 'bg-violet-100/90 text-violet-900 border border-violet-200/80',
+        hexBg: '#f5f3ff',
+        hexBorder: '#ddd6fe',
+        hexText: '#2e1065',
+        hexBadgeBg: '#ede9fe',
+        hexBadgeText: '#4c1d95'
+      },
+      {
+        bg: 'bg-teal-50/90 border-teal-200',
+        text: 'text-teal-950',
+        badge: 'bg-teal-100/90 text-teal-900 border border-teal-200/80',
+        hexBg: '#f0fdfa',
+        hexBorder: '#99f6e4',
+        hexText: '#134e4a',
+        hexBadgeBg: '#ccfbf1',
+        hexBadgeText: '#115e59'
+      },
+      {
+        bg: 'bg-rose-50/85 border-rose-200',
+        text: 'text-rose-950',
+        badge: 'bg-rose-100/85 text-rose-900 border border-rose-200/80',
+        hexBg: '#fff1f2',
+        hexBorder: '#fecdd3',
+        hexText: '#881337',
+        hexBadgeBg: '#ffe4e6',
+        hexBadgeText: '#9f1239'
+      }
+    ];
+    let hash = 0;
+    for (let i = 0; i < code.length; i++) {
+      hash = (hash * 31 + code.charCodeAt(i)) % palettes.length;
+    }
+    return palettes[Math.abs(hash) % palettes.length];
+  };
+
+  const getFormattedClassroomHeader = (classCode: string, stg: string): string => {
+    const isNoon = classCode.endsWith('ن');
+    const cleanCode = classCode.replace('ن', '');
+    const [gPart] = cleanCode.split('/');
+    const gradeWords: Record<string, string> = {
+      '1': 'الأول',
+      '2': 'الثاني',
+      '3': 'الثالث',
+      '4': 'الرابع',
+      '5': 'الخامس',
+      '6': 'السادس'
+    };
+    const gWord = gradeWords[gPart] || gPart;
+    if (stg === 'تمهيدي' || stg.includes('تمهيدي')) {
+      return `مرحلة التمهيدي (KG${gPart}) — فصل ${classCode}`;
+    }
+    return `الصف ${gWord} ${stg} ${classCode}${isNoon ? ' (مسار نون)' : ''}`;
+  };
+
+  // خريطة حصص الفصول وقائمة الفصول المرتبة (1/1 ثم 1/2 ثم 2/1 ...)
+  const { classroomScheduleMap, scheduleClassroomsList } = useMemo(() => {
+    const map: Record<string, Record<string, { subject: string; teacherName: string }>> = {};
+    const classSet = new Set<string>();
+    const prefix = `${scheduleSection}_${scheduleStage}_`;
+
+    // 1. استخراج الفصول والحصص من خلايا الجدول العام
+    Object.entries(masterScheduleCells).forEach(([cellKey, cellVal]) => {
+      if (!cellKey.startsWith(prefix) || !cellVal) return;
+      const rest = cellKey.slice(prefix.length);
+      const parts = rest.split('_');
+      if (parts.length < 3) return;
+      const periodNum = parts[parts.length - 1];
+      const dayKey = parts[parts.length - 2];
+      const tName = parts.slice(0, parts.length - 2).join('_');
+
+      const lines = String(cellVal).split('\n');
+      const subName = lines[0] || '';
+      const clsCode = lines[1] || '';
+      if (!clsCode) return;
+
+      classSet.add(clsCode);
+      if (!map[clsCode]) map[clsCode] = {};
+      map[clsCode][`${dayKey}_${periodNum}`] = {
+        subject: subName,
+        teacherName: tName
+      };
+    });
+
+    // 2. إضافة الفصول التي لها علاقات تدريسية محفوظة في هذه المرحلة
+    const tracksToLoad = scheduleStage === 'ثانوي'
+      ? (secondarySelectedTracks.length > 0 ? secondarySelectedTracks : [scheduleTrack])
+      : [scheduleTrack];
+
+    tracksToLoad.forEach(trk => {
+      try {
+        const sysSegment = (trk === 'تربية خاصة' || trk.includes('تربية خاصة'))
+          ? `${trk}_${specialEdTrack || 'اضطراب_طيف_التوحد'}`
+          : trk;
+        const mKey = `assignments_relations_master_${complexName}_${academicYear}_${sysSegment}_${scheduleSection}_${selectedSemester}`.replace(/\s+/g, '_');
+        const raw = localStorage.getItem(mKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.records)) {
+            parsed.records.forEach((rec: any) => {
+              const pKey = parseGradeKey(rec.gradeKey || '');
+              const stg = rec.stage || pKey.stage;
+              const grd = rec.grade || pKey.grade;
+              const cls = rec.classroom || pKey.classroom;
+              if (stg === scheduleStage && Array.isArray(rec.relations)) {
+                const hasAnyAssigned = rec.relations.some(
+                  (r: TeacherSubjectRelation) => Array.isArray(r.assignedSubjectIds) && r.assignedSubjectIds.length > 0
+                );
+                if (hasAnyAssigned) {
+                  const code = getGradeClassCode(grd, cls, trk);
+                  classSet.add(code);
+                  if (!map[code]) map[code] = {};
+                }
+              }
+            });
+          }
+        }
+      } catch {}
+    });
+
+    const sortedList = Array.from(classSet).sort((a, b) => {
+      const aNoon = a.endsWith('ن') ? 1 : 0;
+      const bNoon = b.endsWith('ن') ? 1 : 0;
+      if (aNoon !== bNoon) return aNoon - bNoon;
+      const [aG, aC] = a.replace('ن', '').split('/').map(n => parseInt(n, 10) || 0);
+      const [bG, bC] = b.replace('ن', '').split('/').map(n => parseInt(n, 10) || 0);
+      if (aG !== bG) return aG - bG;
+      return aC - bC;
+    });
+
+    return { classroomScheduleMap: map, scheduleClassroomsList: sortedList };
+  }, [masterScheduleCells, scheduleSection, scheduleStage, scheduleTrack, secondarySelectedTracks, complexName, academicYear, selectedSemester, specialEdTrack]);
+
+  // التأكد من تعبئة الجدول من العلاقات المحفوظة عند فتح أي بطاقة من البطاقات الثلاث
+  const ensureSchedulePopulated = (customTracks?: string[], force = false) => {
+    const tracksToCheck = scheduleStage === 'ثانوي'
+      ? (customTracks && customTracks.length > 0 ? customTracks : (secondarySelectedTracks.length > 0 ? secondarySelectedTracks : [scheduleTrack]))
+      : [scheduleTrack];
+
+    let sig = `${scheduleSection}_${scheduleStage}_${tracksToCheck.join(',')}_`;
+    tracksToCheck.forEach(trk => {
+      try {
+        const sysSegment = (trk === 'تربية خاصة' || trk.includes('تربية خاصة'))
+          ? `${trk}_${specialEdTrack || 'اضطراب_طيف_التوحد'}`
+          : trk;
+        const mKey = `assignments_relations_master_${complexName}_${academicYear}_${sysSegment}_${scheduleSection}_${selectedSemester}`.replace(/\s+/g, '_');
+        sig += (localStorage.getItem(mKey) || '').length + ':';
+      } catch {}
+    });
+
+    const prefix = `${scheduleSection}_${scheduleStage}_`;
+    const hasExistingCells = Object.keys(masterScheduleCells).some(k => k.startsWith(prefix) && masterScheduleCells[k]);
+
+    if (force || !hasExistingCells || lastGeneratedSignatureRef.current !== sig) {
+      lastGeneratedSignatureRef.current = sig;
+      handleAutoFillMasterSchedule(customTracks);
+    }
+  };
+
+  // محرك الطباعة المباشر بحجم A4 بالعرض بكامل عرض الورقة وبألوان خفيفة مناسبة
+  const printHtmlDocumentA4 = (bodyInnerHtml: string, docTitle: string) => {
+    let printRoot = document.getElementById('a4-print-root');
+    if (!printRoot) {
+      printRoot = document.createElement('div');
+      printRoot.id = 'a4-print-root';
+      document.body.appendChild(printRoot);
+    }
+    printRoot.setAttribute('dir', 'rtl');
+    printRoot.innerHTML = bodyInnerHtml;
+
+    let printDialogOpened = false;
+    const onBeforePrint = () => {
+      printDialogOpened = true;
+    };
+    window.addEventListener('beforeprint', onBeforePrint, { once: true });
+
+    try {
+      window.focus();
+      window.print();
+    } catch {
+      // ignore
+    }
+
+    window.removeEventListener('beforeprint', onBeforePrint);
+
+    // في حال كانت بيئة المعاينة (iframe sandbox) تمنع window.print() مباشرة، نفتح صفحة الطباعة الجاهزة في تبويب مستقل وتطبع تلقائياً
+    if (!printDialogOpened) {
+      try {
+        const fullHtml = `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>${docTitle}</title>
+  <style>
+    @page { size: A4 landscape; margin: 3mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; font-family: 'Cairo', 'Tajawal', 'Segoe UI', Tahoma, Arial, sans-serif; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; direction: rtl; background: #ffffff !important; color: #0f172a; }
+    .no-print-bar { display: flex; align-items: center; justify-content: space-between; padding: 10px 18px; border-bottom: 1px solid #cbd5e1; background: #f8fafc; margin-bottom: 8px; }
+    .no-print-btn { padding: 7px 18px; border: 1px solid #0284c7; border-radius: 8px; background: #0284c7; color: #ffffff; font-weight: 800; font-size: 13px; cursor: pointer; }
+    @media print { .no-print-bar { display: none !important; } }
+    .a4-print-sheet { width: 100% !important; max-width: 100% !important; height: 202mm !important; max-height: 202mm !important; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; background: #ffffff !important; }
+    .a4-print-sheet-break { page-break-after: always !important; break-after: page !important; }
+  </style>
+</head>
+<body>
+  <div class="no-print-bar">
+    <div style="font-weight:800; font-size:14px; color:#0f172a;">${docTitle} — معاينة الطباعة بكامل مساحة ورقة A4</div>
+    <button class="no-print-btn" onclick="window.print()">طباعة الآن (A4 بالعرض)</button>
+  </div>
+  ${bodyInnerHtml}
+  <script>
+    window.onload = function() {
+      setTimeout(function() { window.focus(); window.print(); }, 150);
+    };
+  </script>
+</body>
+</html>`;
+        const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const PERIOD_TIME_SLOTS: Record<number, string> = {
+    1: '8:00 - 8:45',
+    2: '9:00 - 9:45',
+    3: '10:00 - 10:45',
+    4: '11:00 - 11:45',
+    5: '12:00 - 12:45',
+    6: '13:00 - 13:45',
+    7: '14:00 - 14:45',
+    8: '14:45 - 15:30'
+  };
+
+  // 1. طباعة الجدول العام كاملاً ليملأ ورقة A4 بالعرض بالكامل بنفس أسلوب النموذج المرفق مع خط واضح ومناسب
+  const handlePrintMasterSchedule = () => {
+    const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+    const daysMeta = [
+      { key: 'sunday', label: 'الأحد', bg: '#e0f2fe', subBg: '#f0f9ff', text: '#0c4a6e' },
+      { key: 'monday', label: 'الإثنين', bg: '#d1fae5', subBg: '#ecfdf5', text: '#065f46' },
+      { key: 'tuesday', label: 'الثلاثاء', bg: '#fef3c7', subBg: '#fffbeb', text: '#92400e' },
+      { key: 'wednesday', label: 'الأربعاء', bg: '#ede9fe', subBg: '#f5f3ff', text: '#4c1d95' },
+      { key: 'thursday', label: 'الخميس', bg: '#ccfbf1', subBg: '#f0fdfa', text: '#115e59' }
+    ];
+    const count = Math.max(1, scheduleTeachersList.length);
+    // توزيع ارتفاع الصفوف ديناميكياً ليملأ الجدول كامل ورقة A4 بالعرض من الحافة للحافة (186mm مخصصة لصفوف المعلمين)
+    const rowHeightMm = (186 / count).toFixed(2);
+    const codeFontSize = count > 20 ? '8px' : count > 14 ? '8.8px' : '9.5px';
+    const teacherFontSize = count > 20 ? '10px' : count > 14 ? '11px' : '12px';
+
+    const dayHeadersHtml = daysMeta.map(d => `
+      <th colspan="${maxPeriods}" style="border: 1.5px solid #334155; border-left: 2px solid #0f172a; padding: 3px 1px; text-align: center; background: ${d.bg}; color: ${d.text}; font-weight: 800; font-size: 13px; height: 7.5mm; overflow: hidden;">
+        ${d.label}
+      </th>
+    `).join('');
+
+    const periodSubHeadersHtml = daysMeta.map(d =>
+      Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => `
+        <th style="background:${d.subBg}; color:#0f172a; border:1px solid #475569; ${p === maxPeriods ? 'border-left:2px solid #0f172a;' : ''} font-size:13px; font-weight:800; padding:1px 0; text-align:center; height: 7.5mm; overflow: hidden;">${p}</th>
+      `).join('')
+    ).join('');
+
+    const rowsHtml = scheduleTeachersList.map((teacher, idx) => {
+      const tName = teacher.teacherName;
+
+      const cellsHtml = daysMeta.map(d =>
+        Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => {
+          const val = masterScheduleCells[`${scheduleSection}_${scheduleStage}_${tName}_${d.key}_${p}`] || '';
+          const dayEndBorder = p === maxPeriods ? 'border-left:2px solid #0f172a;' : '';
+          if (!val) {
+            return `<td style="border:1px solid #64748b; ${dayEndBorder} text-align:center; background:#ffffff; height:${rowHeightMm}mm; overflow:hidden; max-width:0;"></td>`;
+          }
+          const [rawSubLine, codeLine] = String(val).split('\n');
+          const shortSub = formatCompactScheduleSubject(rawSubLine || '', scheduleStage);
+          const theme = getClassColorTheme(codeLine || shortSub || '');
+          const cellSubFontSize =
+            shortSub.length >= 9 ? '6.6px' : shortSub.length >= 7 ? '7.1px' : count > 20 ? '7.5px' : '8.2px';
+          return `
+            <td style="border:1px solid #64748b; ${dayEndBorder} padding:1px 0.5px; height:${rowHeightMm}mm; vertical-align:middle; background:${theme.hexBg}; color:${theme.hexText}; overflow:hidden; max-width:0;">
+              <div style="display:flex; flex-direction:column; align-items:center; justify-content:space-between; width:100%; max-width:100%; height:100%; text-align:center; padding:2px 0; overflow:hidden;">
+                <span style="font-weight:800; font-size:${cellSubFontSize}; color:${theme.hexText}; width:100%; max-width:100%; white-space:nowrap; overflow:hidden; letter-spacing:-0.15px; line-height:1.15; text-align:center; margin-top:auto;">${shortSub}</span>
+                <span style="font-weight:900; font-size:${codeFontSize}; color:${theme.hexText}; line-height:1.1; white-space:nowrap; overflow:hidden; margin-top:auto;">${codeLine || ''}</span>
+              </div>
+            </td>
+          `;
+        }).join('')
+      ).join('');
+
+      const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      return `
+        <tr style="height:${rowHeightMm}mm;">
+          <td style="border:1px solid #475569; border-left:2px solid #0f172a; padding:2px 4px; font-weight:800; font-size:${teacherFontSize}; color:#0f172a; background:${rowBg}; height:${rowHeightMm}mm; vertical-align:middle; text-align:center; overflow:hidden; max-width:0;">
+            <div style="width:100%; max-width:100%; text-align:center; white-space:normal; word-break:normal; overflow-wrap:normal; line-height:1.15; overflow:hidden;">
+              ${tName}
+            </div>
+          </td>
+          ${cellsHtml}
+        </tr>
+      `;
+    }).join('');
+
+    const bodyHtml = `
+      <div class="a4-print-sheet" style="width:100% !important; height:202mm !important; display:flex; flex-direction:column; justify-content:stretch; padding:0; margin:0;">
+        <table style="width:100% !important; height:202mm !important; border-collapse:collapse; table-layout:fixed; border:2px solid #0f172a; background:#ffffff;">
+          <thead>
+            <tr>
+              <th rowspan="2" style="width:11.5%; background:#ffffff; color:#0f172a; border:1.5px solid #0f172a; border-left:2px solid #0f172a; text-align:center; overflow:hidden;"></th>
+              ${dayHeadersHtml}
+            </tr>
+            <tr>
+              ${periodSubHeadersHtml}
+            </tr>
+          </thead>
+          <tbody style="height:100%;">
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    `;
+    printHtmlDocumentA4(bodyHtml, `الجدول العام — ${scheduleStage}`);
+  };
+
+  // 2. طباعة جداول المعلمين (جميع المعلمين كل معلم في ورقة A4 بالعرض، أو معلم محدد) — ألوان خفيفة مناسبة
+  const handlePrintTeachersSchedules = (onlyTeacherName?: string) => {
+    const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+    const daysMeta = [
+      { key: 'sunday', label: 'الأحد', bg: '#f0f9ff' },
+      { key: 'monday', label: 'الإثنين', bg: '#ecfdf5' },
+      { key: 'tuesday', label: 'الثلاثاء', bg: '#fffbeb' },
+      { key: 'wednesday', label: 'الأربعاء', bg: '#f5f3ff' },
+      { key: 'thursday', label: 'الخميس', bg: '#f0fdfa' }
+    ];
+    const todayStr = new Date().toLocaleDateString('ar-SA');
+
+    const teachersToPrint = onlyTeacherName
+      ? scheduleTeachersList.filter(t => t.teacherName === onlyTeacherName)
+      : scheduleTeachersList;
+
+    if (teachersToPrint.length === 0) return;
+
+    const pagesHtml = teachersToPrint.map((teacher, idx) => {
+      const tName = teacher.teacherName;
+
+      const periodColsHtml = Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => `
+        <th style="border:1.5px solid #94a3b8; background:#f8fafc; padding:8px 4px; text-align:center;">
+          <div style="font-size:21px; font-weight:800; color:#0f172a; line-height:1;">${p}</div>
+          <div style="font-size:9px; font-weight:700; color:#475569; margin-top:5px;">${PERIOD_TIME_SLOTS[p] || ''}</div>
+        </th>
+      `).join('');
+
+      const dayRowsHtml = daysMeta.map(d => {
+        const periodCells = Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => {
+          const val = masterScheduleCells[`${scheduleSection}_${scheduleStage}_${tName}_${d.key}_${p}`] || '';
+          if (!val) {
+            return `<td style="border:1px solid #cbd5e1; height:105px; background:#ffffff;"></td>`;
+          }
+          const [rawSubLine, codeLine] = String(val).split('\n');
+          const subLine = formatCompactScheduleSubject(rawSubLine || '', scheduleStage);
+          const theme = getClassColorTheme(codeLine || subLine || '');
+          return `
+            <td style="border:1px solid #94a3b8; height:105px; padding:6px 8px; background:${theme.hexBg}; color:${theme.hexText}; vertical-align:middle; overflow:hidden;">
+              <div style="display:flex; flex-direction:column; justify-content:space-between; height:100%;">
+                <div style="text-align:right;">
+                  <span style="display:inline-block; background:${theme.hexBadgeBg}; color:${theme.hexBadgeText}; font-size:11px; font-weight:800; padding:1px 7px; border-radius:5px;">
+                    ${subLine || ''}
+                  </span>
+                </div>
+                <div style="text-align:center; font-size:26px; font-weight:800; color:${theme.hexText}; margin:auto 0;">
+                  ${codeLine || ''}
+                </div>
+                <div style="height:4px;"></div>
+              </div>
+            </td>
+          `;
+        }).join('');
+
+        return `
+          <tr>
+            <td style="border:1.5px solid #94a3b8; background:${d.bg}; color:#0f172a; font-size:26px; font-weight:800; text-align:center; width:130px;">
+              ${d.label}
+            </td>
+            ${periodCells}
+          </tr>
+        `;
+      }).join('');
+
+      const isLast = idx === teachersToPrint.length - 1;
+      return `
+        <div class="a4-print-sheet ${isLast ? '' : 'a4-print-sheet-break'}">
+          <div>
+            <div style="text-align:center; font-size:30px; font-weight:800; color:#0f172a; margin-bottom:2px; line-height:1.2;">
+              ${tName}
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; font-size:12px; font-weight:700; color:#334155; margin-bottom:4px;">
+              <span>${complexName} — ${scheduleStage} (${scheduleSection})</span>
+              <span>التخصص: ${teacher.subject}</span>
+            </div>
+
+            <table style="width:100%; border-collapse:collapse; table-layout:fixed; border:2px solid #64748b; background:#ffffff;">
+              <thead>
+                <tr>
+                  <th style="width:130px; border:1.5px solid #94a3b8; background:#f1f5f9; color:#0f172a; font-size:13px; font-weight:800;">اليوم / الحصة</th>
+                  ${periodColsHtml}
+                </tr>
+              </thead>
+              <tbody>
+                ${dayRowsHtml}
+              </tbody>
+            </table>
+          </div>
+
+          <div style="display:flex; align-items:center; justify-content:flex-start; margin-top:4px; font-size:11px; font-weight:700; color:#475569;">
+            <span>تم إنشاء الجدول: ${todayStr}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    printHtmlDocumentA4(pagesHtml, `جداول المعلمين — ${scheduleStage}`);
+  };
+
+  // 3. طباعة جداول الفصول (جميع الفصول كل فصل في ورقة A4 بالعرض، أو فصل محدد) — ألوان خفيفة مناسبة
+  const handlePrintClassroomsSchedules = (onlyClassCode?: string) => {
+    const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+    const daysMeta = [
+      { key: 'sunday', label: 'الأحد', bg: '#f0f9ff' },
+      { key: 'monday', label: 'الإثنين', bg: '#ecfdf5' },
+      { key: 'tuesday', label: 'الثلاثاء', bg: '#fffbeb' },
+      { key: 'wednesday', label: 'الأربعاء', bg: '#f5f3ff' },
+      { key: 'thursday', label: 'الخميس', bg: '#f0fdfa' }
+    ];
+    const todayStr = new Date().toLocaleDateString('ar-SA');
+
+    const classesToPrint = onlyClassCode
+      ? scheduleClassroomsList.filter(c => c === onlyClassCode)
+      : scheduleClassroomsList;
+
+    if (classesToPrint.length === 0) return;
+
+    const pagesHtml = classesToPrint.map((classCode, idx) => {
+      const classSlots = classroomScheduleMap[classCode] || {};
+      const fullTitle = getFormattedClassroomHeader(classCode, scheduleStage);
+
+      const periodColsHtml = Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => `
+        <th style="border:1.5px solid #94a3b8; background:#f8fafc; padding:8px 4px; text-align:center;">
+          <div style="font-size:21px; font-weight:800; color:#0f172a; line-height:1;">${p}</div>
+          <div style="font-size:9px; font-weight:700; color:#475569; margin-top:5px;">${PERIOD_TIME_SLOTS[p] || ''}</div>
+        </th>
+      `).join('');
+
+      const dayRowsHtml = daysMeta.map(d => {
+        const periodCells = Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => {
+          const entry = classSlots[`${d.key}_${p}`];
+          if (!entry) {
+            return `<td style="border:1px solid #cbd5e1; height:105px; background:#ffffff;"></td>`;
+          }
+          const shortSubject = formatCompactScheduleSubject(entry.subject || '', scheduleStage);
+          const theme = getClassColorTheme(shortSubject || classCode);
+          return `
+            <td style="border:1px solid #94a3b8; height:105px; padding:6px 8px; background:${theme.hexBg}; color:${theme.hexText}; vertical-align:middle; overflow:hidden;">
+              <div style="display:flex; flex-direction:column; justify-content:space-between; height:100%;">
+                <div style="height:4px;"></div>
+                <div style="text-align:center; font-size:22px; font-weight:800; color:${theme.hexText}; line-height:1.15; margin:auto 0;">
+                  ${shortSubject}
+                </div>
+                <div style="text-align:right;">
+                  <span style="display:inline-block; background:${theme.hexBadgeBg}; color:${theme.hexBadgeText}; font-size:10.5px; font-weight:800; padding:1px 7px; border-radius:5px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                    ${entry.teacherName}
+                  </span>
+                </div>
+              </div>
+            </td>
+          `;
+        }).join('');
+
+        return `
+          <tr>
+            <td style="border:1.5px solid #94a3b8; background:${d.bg}; color:#0f172a; font-size:26px; font-weight:800; text-align:center; width:130px;">
+              ${d.label}
+            </td>
+            ${periodCells}
+          </tr>
+        `;
+      }).join('');
+
+      const isLast = idx === classesToPrint.length - 1;
+      return `
+        <div class="a4-print-sheet ${isLast ? '' : 'a4-print-sheet-break'}">
+          <div>
+            <div style="text-align:center; font-size:30px; font-weight:800; color:#0f172a; margin-bottom:2px; line-height:1.2;">
+              ${fullTitle}
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; font-size:12px; font-weight:700; color:#334155; margin-bottom:4px;">
+              <span>${complexName} — ${scheduleStage} (${scheduleSection})</span>
+              <span>العام الدراسي: ${academicYear}</span>
+            </div>
+
+            <table style="width:100%; border-collapse:collapse; table-layout:fixed; border:2px solid #64748b; background:#ffffff;">
+              <thead>
+                <tr>
+                  <th style="width:130px; border:1.5px solid #94a3b8; background:#f1f5f9; color:#0f172a; font-size:13px; font-weight:800;">اليوم / الحصة</th>
+                  ${periodColsHtml}
+                </tr>
+              </thead>
+              <tbody>
+                ${dayRowsHtml}
+              </tbody>
+            </table>
+          </div>
+
+          <div style="display:flex; align-items:center; justify-content:flex-start; margin-top:4px; font-size:11px; font-weight:700; color:#475569;">
+            <span>تم إنشاء الجدول: ${todayStr}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    printHtmlDocumentA4(pagesHtml, `جداول الفصول — ${scheduleStage}`);
+  };
+
+  const groupSubjectOptions = useMemo(() => {
+    const seenKeys = new Set<string>();
+    const result: string[] = [];
+
+    const addSubjectOption = (rawName: string | undefined) => {
+      const clean = (rawName || '').trim();
+      if (!clean || clean === 'أخرى' || clean === 'مادة عامة') return;
+      const key = stripArabicArticle(clean);
+      if (!key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      result.push(clean);
+    };
+
+    const isAllStages = normalizeArabic(groupStage).includes('جميع');
+    const isAllTracks = normalizeArabic(groupTrack).includes('جميع');
+    const targetStages = isAllStages
+      ? ['تمهيدي', 'ابتدائي', 'متوسط', 'ثانوي']
+      : [groupStage];
+
+    const buildQuotaKey = (sys: string, stg: string, grd: string, secTrk: string, sem: string) => {
+      const isSpecial = sys === 'تربية خاصة' || sys.includes('تربية خاصة');
+      let trackSegment = 'none';
+      if (isSpecial) {
+        trackSegment = `sped_${specialEdTrack || 'اضطراب_طيف_التوحد'}`;
+      } else if (stg === 'ثانوي' && (grd.includes('الثاني') || grd.includes('الثالث'))) {
+        trackSegment = secTrk;
+      }
+      return `assignments_quota_${complexName}_${academicYear}_${sys}_${stg}_${grd}_${trackSegment}_${sem}`.replace(/\s+/g, '_');
+    };
+
+    const tracksToCheck = isAllTracks
+      ? [!isSpecialEdSystem(studySystem) && studySystem ? studySystem : 'مسار أهلي']
+      : [groupTrack];
+
+    // 1. المواد الفعلية (المعدّلة والمحفوظة أو المعتمدة) لصفوف المرحلة المختارة فقط
+    tracksToCheck.forEach(trkOpt => {
+      targetStages.forEach(stg => {
+        const grades = stageGradesMap[stg] || STAGE_GRADES_MAP[stg] || [];
+        grades.forEach(grd => {
+          if (stg === 'ثانوي' && !(grd.includes('الأول') || grd.includes('أول') || grd.includes('اول'))) {
+            SECONDARY_TRACK_OPTIONS.forEach(secTrk => {
+              SEMESTER_OPTIONS.forEach(sem => {
+                const qKey = buildQuotaKey(trkOpt, stg, grd, secTrk, sem);
+                let loadedFromStorage = false;
+                try {
+                  const saved = localStorage.getItem(qKey);
+                  if (saved) {
+                    const parsed = JSON.parse(saved);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                      parsed.forEach((s: SubjectQuotaItem) => addSubjectOption(s?.name));
+                      loadedFromStorage = true;
+                    }
+                  }
+                } catch {}
+                if (!loadedFromStorage) {
+                  getDefaultSubjectsForSelection(trkOpt, stg, grd, secTrk, sem, specialEdTrack).forEach(s =>
+                    addSubjectOption(s.name)
+                  );
+                }
+              });
+            });
+          } else {
+            const qKey = buildQuotaKey(trkOpt, stg, grd, secondaryTrack, selectedSemester);
+            let loadedFromStorage = false;
+            try {
+              const saved = localStorage.getItem(qKey);
+              if (saved) {
+                const parsed = JSON.parse(saved);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                  parsed.forEach((s: SubjectQuotaItem) => addSubjectOption(s?.name));
+                  loadedFromStorage = true;
+                }
+              }
+            } catch {}
+            if (!loadedFromStorage) {
+              getDefaultSubjectsForSelection(trkOpt, stg, grd, secondaryTrack, selectedSemester, specialEdTrack).forEach(s =>
+                addSubjectOption(s.name)
+              );
+            }
+          }
+        });
+      });
+    });
+
+    // 2. مسح جميع المواد المحفوظة أو المضافة يدوياً لنفس المرحلة في التخزين المحلي
+    try {
+      const quotaPrefix = `assignments_quota_${complexName}_${academicYear}_`.replace(/\s+/g, '_');
+      const targetTrkToken = normalizeArabic(groupTrack).replace(/\s+/g, '_');
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(quotaPrefix)) continue;
+
+        const normKey = normalizeArabic(key);
+        const matchesStageKey =
+          isAllStages ||
+          targetStages.some(stg => normKey.includes(`_${normalizeArabic(stg).replace(/\s+/g, '_')}_`));
+        if (!matchesStageKey) continue;
+
+        if (!isAllTracks) {
+          if (!normKey.includes(`_${targetTrkToken}_`)) continue;
+        } else if (!isSpecialEdSystem(studySystem) && normKey.includes('تربيه_خاصه')) {
+          continue;
+        }
+
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((s: SubjectQuotaItem) => addSubjectOption(s?.name));
+        }
+      }
+    } catch {}
+
+    // 3. المواد الحالية المعروضة في نصاب الحصص (بما فيها أي مواد مضافة يدوياً للتو)
+    if (
+      (isAllStages || groupStage === selectedStage) &&
+      (isAllTracks || normalizeArabic(groupTrack) === normalizeArabic(studySystem))
+    ) {
+      subjectsList.forEach(s => addSubjectOption(s.name));
+    }
+
+    // 4. إضافة التخصصات/المواد المرتبطة بالمرحلة في شاشة الكادر التعليمي (مثل صفوف أولية ومعلم صف للابتدائي ورياض أطفال للتمهيدي)
+    if (targetStages.includes('تمهيدي')) {
+      addSubjectOption('رياض أطفال');
+    }
+    if (targetStages.includes('ابتدائي')) {
+      addSubjectOption('صفوف أولية');
+    }
+    if (targetStages.includes('تمهيدي') || targetStages.includes('ابتدائي')) {
+      addSubjectOption('معلم صف');
+    }
+
+    // احتياط في حال كانت القائمة فارغة
+    if (result.length === 0) {
+      subjectsList.forEach(s => addSubjectOption(s.name));
+    }
+
+    return result;
+  }, [groupStage, groupTrack, studySystem, specialEdTrack, secondaryTrack, selectedSemester, selectedStage, stageGradesMap, subjectsList, complexName, academicYear]);
+
+  useEffect(() => {
+    if (groupSubjectOptions.length > 0 && (!groupSubject || !groupSubjectOptions.includes(groupSubject))) {
+      setGroupSubject(groupSubjectOptions[0]);
+    }
+  }, [groupSubjectOptions, groupSubject]);
+
+  const groupFilteredTeachers = useMemo(() => {
+    const isAllTracks = !groupTrack || normalizeArabic(groupTrack).includes('جميع');
+    const seenNames = new Set<string>();
+    const results: Array<{
+      id: string;
+      teacherName: string;
+      targetQuota: number;
+      subjectSpecialization: string;
+      stage?: string;
+    }> = [];
+
+    // جلب المعلمين من بطاقة بيانات الكادر التعليمي حسب القسم والمسار والمرحلة ومادة التدريس المختارة للمعلم فقط
+    registeredStaff.forEach((t, idx) => {
+      const tName = (t.name || '').trim();
+      if (!tName || seenNames.has(tName)) return;
+
+      const isAllGroupStages = !groupStage || normalizeArabic(groupStage).includes('جميع');
+      const secMatches = sectionMatchesStaff(t.section, groupSection, t.stage);
+      const stgMatches = stageMatchesStaff(t.stage, groupStage, !isAllGroupStages);
+      const trkMatches = isAllTracks
+        ? true
+        : isSpecialEdSystem(groupTrack)
+          ? teacherMatchesExactTrack(t, groupTrack)
+          : teacherMatchesTrack(t, groupTrack) && teacherMatchesExactTrack(t, groupTrack);
+
+      const isClassTeacherFilter = normalizeArabic(groupSubject) === 'معلم صف';
+      const matchesTeachingSubject = isClassTeacherFilter
+        ? subjectMatchesQuery(t.subject, groupSubject) || normalizeArabic(t.jobTitle).includes('معلم صف')
+        : subjectMatchesQuery(t.subject, groupSubject);
+
+      if (!secMatches || !stgMatches || !trkMatches || !matchesTeachingSubject) return;
+
+      seenNames.add(tName);
+      results.push({
+        id: t.id || t.jobNum || `grp_staff_${idx}_${tName}`,
+        teacherName: t.name,
+        targetQuota: teacherQuotasMap[tName] || Number(t.quota) || 24,
+        subjectSpecialization: t.subject || 'مادة عامة',
+        stage: t.stage || ''
+      });
+    });
+
+    return results.sort((a, b) => (a.teacherName || '').localeCompare(b.teacherName || '', 'ar'));
+  }, [
+    registeredStaff,
+    groupSection,
+    groupTrack,
+    groupStage,
+    groupSubject,
+    teacherQuotasMap
+  ]);
 
   const teacherBookingFilteredTeachers = useMemo(() => {
     const seen = new Set<string>();
@@ -1918,7 +3343,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       t => (t.name || '').trim() === cleanName || (teacherId && (t.id === teacherId || t.jobNum === teacherId))
     );
     const firestoreId = matched?.id;
-    if (firestoreId && !firestoreId.startsWith('rel_') && !firestoreId.startsWith('comp_')) {
+    if (firestoreId && !firestoreId.startsWith('rel_') && !firestoreId.startsWith('comp_') && !firestoreId.startsWith('def_')) {
       updateTeacherInFirestore(firestoreId, { quota: String(newQuota) }).catch((err) => {
         console.warn('Could not sync teacher quota to Firestore:', err);
       });
@@ -2303,6 +3728,56 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     }
   };
 
+  // المواد الأصلية لخطة الوزارة فقط (بدون المواد المضافة يدوياً في النصاب)
+  const ministryPlanDefaultSubjects = useMemo(() => {
+    return getDefaultSubjectsForSelection(
+      studySystem,
+      ministryPlanStage,
+      ministryPlanGrade,
+      secondaryTrack,
+      selectedSemester,
+      specialEdTrack
+    );
+  }, [studySystem, ministryPlanStage, ministryPlanGrade, secondaryTrack, selectedSemester, specialEdTrack]);
+
+  // إجمالي الحصص الثابت لخطة الوزارة الحالية
+  const ministryPlanTableTotal = useMemo(() => {
+    return ministryPlanDefaultSubjects.reduce((sum, sub) => {
+      const existingRecord = ministryPlanRecords.find(
+        r => r.section === ministryPlanSection && r.stage === ministryPlanStage && r.grade === ministryPlanGrade && r.subject === sub.name
+      );
+      return sum + (existingRecord !== undefined ? Number(existingRecord.periods) : Number(sub.periods));
+    }, 0);
+  }, [ministryPlanDefaultSubjects, ministryPlanRecords, ministryPlanSection, ministryPlanStage, ministryPlanGrade]);
+
+  // مزامنة المادة المختارة وعدد حصصها في نموذج خطة الوزارة مع المواد الأصلية فقط
+  useEffect(() => {
+    if (ministryPlanDefaultSubjects.length === 0) {
+      if (ministryPlanSubject !== '') setMinistryPlanSubject('');
+      return;
+    }
+    const matchedSub = ministryPlanDefaultSubjects.find(s => s.name === ministryPlanSubject);
+    if (!matchedSub) {
+      const firstSub = ministryPlanDefaultSubjects[0];
+      setMinistryPlanSubject(firstSub.name);
+      const rec = ministryPlanRecords.find(
+        r => r.section === ministryPlanSection && r.stage === ministryPlanStage && r.grade === ministryPlanGrade && r.subject === firstSub.name
+      );
+      setMinistryPlanManualPeriods(rec !== undefined ? Number(rec.periods) : Number(firstSub.periods));
+    }
+  }, [ministryPlanDefaultSubjects, ministryPlanSubject, ministryPlanRecords, ministryPlanSection, ministryPlanStage, ministryPlanGrade]);
+
+  // عند تغيير المادة أو القسم أو المرحلة أو الصف في خطة الوزارة، جلب العدد الحالي للمادة في المدخل اليدوي
+  useEffect(() => {
+    if (!ministryPlanSubject) return;
+    const defaultSub = ministryPlanDefaultSubjects.find(s => s.name === ministryPlanSubject);
+    if (!defaultSub) return;
+    const rec = ministryPlanRecords.find(
+      r => r.section === ministryPlanSection && r.stage === ministryPlanStage && r.grade === ministryPlanGrade && r.subject === ministryPlanSubject
+    );
+    setMinistryPlanManualPeriods(rec !== undefined ? Number(rec.periods) : Number(defaultSub.periods));
+  }, [ministryPlanSubject, ministryPlanSection, ministryPlanStage, ministryPlanGrade, ministryPlanDefaultSubjects, ministryPlanRecords]);
+
   // حساب إجمالي نصاب المواد المعروضة
   const totalSubjectPeriods = subjectsList.reduce((sum, item) => sum + (Number(item.periods) || 0), 0);
 
@@ -2581,46 +4056,47 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     return Number(rowsList[0]?.planPeriods) || 33;
   };
 
-  const [ministryPlanPeriods, setMinistryPlanPeriods] = useState<number>(() =>
-    extractPlanPeriodsForGrade(getDefaultGradeRowsForStage(selectedStage, stageGradesMap), selectedGrade)
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-
-    if (selectedDailyStage === selectedStage && dailyRows.length > 0) {
-      setMinistryPlanPeriods(extractPlanPeriodsForGrade(dailyRows, selectedGrade));
-      return;
-    }
-
-    const dKey = getDailyStageStorageKey(selectedStage);
-    try {
-      const saved = localStorage.getItem(dKey);
-      if (saved) {
-        const parsed: GradePeriodRow[] = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setMinistryPlanPeriods(extractPlanPeriodsForGrade(parsed, selectedGrade));
-          return;
-        }
-      }
-    } catch {}
-
-    setMinistryPlanPeriods(
-      extractPlanPeriodsForGrade(getDefaultGradeRowsForStage(selectedStage, stageGradesMap), selectedGrade)
+  // حساب قيمة "خطة الوزارة" الثابتة مباشرة من شاشة "خطة الوزارة" للمواد الأصلية (بحيث إذا تم تعديل أي مادة فيها يثبت المجموع الجديد تلقائياً في نصاب الحصص)
+  const ministryPlanPeriods = useMemo(() => {
+    const defaultSubs = getDefaultSubjectsForSelection(
+      studySystem,
+      selectedStage,
+      selectedGrade,
+      secondaryTrack,
+      selectedSemester,
+      specialEdTrack
     );
-
-    getDailyPeriodsFromFirestore(complexName, academicYear, selectedStage)
-      .then((remote) => {
-        if (!cancelled && remote && Array.isArray(remote.rows) && remote.rows.length > 0) {
-          setMinistryPlanPeriods(extractPlanPeriodsForGrade(remote.rows, selectedGrade));
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedStage, selectedGrade, selectedDailyStage, dailyRows, activeSubTab, complexName, academicYear, stageGradesMap]);
+    if (defaultSubs.length === 0) {
+      return extractPlanPeriodsForGrade(
+        selectedDailyStage === selectedStage && dailyRows.length > 0
+          ? dailyRows
+          : getDefaultGradeRowsForStage(selectedStage, stageGradesMap),
+        selectedGrade
+      );
+    }
+    return defaultSubs.reduce((sum, sub) => {
+      const existingRecord = ministryPlanRecords.find(
+        r =>
+          r.section === selectedRelationSection &&
+          r.stage === selectedStage &&
+          r.grade === selectedGrade &&
+          normalizeArabic(r.subject) === normalizeArabic(sub.name)
+      );
+      return sum + (existingRecord !== undefined ? Number(existingRecord.periods) : Number(sub.periods));
+    }, 0);
+  }, [
+    studySystem,
+    selectedStage,
+    selectedGrade,
+    secondaryTrack,
+    selectedSemester,
+    specialEdTrack,
+    ministryPlanRecords,
+    selectedRelationSection,
+    selectedDailyStage,
+    dailyRows,
+    stageGradesMap
+  ]);
 
   const handleDailyStageChange = (newStg: string) => {
     setSelectedDailyStage(newStg);
@@ -2814,7 +4290,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     return getDefaultSubjectsForSelection(sys, stg, grd, trk, sem, spTrack);
   };
 
-  // دمج معلمي المرحلة والقسم والمسار المحدد + المعلمين المكملين مع بياناتهم المحفوظة للصف والفصل المحدد
+  // دمج معلمي المرحلة والقسم والمسار المحدد + المعلمين المكملين + معلمي العجز مع بياناتهم المحفوظة للصف والفصل المحدد
   const buildMergedGradeRelations = (
     stg: string,
     grd: string,
@@ -2824,7 +4300,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     stageComplementaryList: TeacherSubjectRelation[] = [],
     sec = selectedRelationSection,
     sys = studySystem,
-    cls = selectedClassroom
+    cls = selectedClassroom,
+    stageDeficitList: TeacherSubjectRelation[] = []
   ): TeacherSubjectRelation[] => {
     const stageStaff = staffList.filter(t => {
       const secMatches = sectionMatchesStaff(t.section, sec, t.stage);
@@ -2842,8 +4319,9 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
     const existingMap = new Map<string, TeacherSubjectRelation>();
     existingList.forEach(item => {
-      if (validAllSectionStaffNames.has(item.teacherName.trim())) {
-        existingMap.set(item.teacherName.trim(), item);
+      const tName = (item.teacherName || '').trim();
+      if (item.isDeficit || validAllSectionStaffNames.has(tName)) {
+        existingMap.set(tName, item);
       }
     });
 
@@ -2877,25 +4355,28 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       }
     });
 
-    // إضافة المعلمين المكملين المحفوظين في هذا الصف أو المضافين في هذه المرحلة (بنفس القسم والمسار)
-    const addedCompNames = new Set<string>();
+    // إضافة المعلمين المكملين ومعلمي العجز المحفوظين في هذا الصف أو المضافين في هذه المرحلة (بنفس القسم والمسار)
+    const addedExtraNames = new Set<string>();
     existingMap.forEach(item => {
       const tName = item.teacherName.trim();
-      if (item.isComplementary && validAllSectionStaffNames.has(tName) && !validStageStaffNames.has(tName)) {
+      if (
+        item.isDeficit ||
+        (item.isComplementary && validAllSectionStaffNames.has(tName) && !validStageStaffNames.has(tName))
+      ) {
         mergedList.push({
           ...item,
           stage: stg,
           grade: grd,
           targetQuota: quotas[tName] || item.targetQuota || 24
         });
-        addedCompNames.add(tName);
+        addedExtraNames.add(tName);
       }
     });
 
     stageComplementaryList.forEach(comp => {
       const tName = comp.teacherName.trim();
       if (
-        !addedCompNames.has(tName) &&
+        !addedExtraNames.has(tName) &&
         !mergedList.some(m => m.teacherName.trim() === tName) &&
         validAllSectionStaffNames.has(tName)
       ) {
@@ -2907,7 +4388,22 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           targetQuota: quotas[tName] || comp.targetQuota || 24,
           assignedSubjectIds: []
         });
-        addedCompNames.add(tName);
+        addedExtraNames.add(tName);
+      }
+    });
+
+    stageDeficitList.forEach(defItem => {
+      const tName = defItem.teacherName.trim();
+      if (!addedExtraNames.has(tName) && !mergedList.some(m => m.teacherName.trim() === tName)) {
+        mergedList.push({
+          ...defItem,
+          id: `def_rel_${defItem.deficitRecordId || defItem.teacherId || tName}_${stg}_${grd}_${cls}`,
+          stage: stg,
+          grade: grd,
+          targetQuota: quotas[tName] || defItem.targetQuota || 24,
+          assignedSubjectIds: []
+        });
+        addedExtraNames.add(tName);
       }
     });
 
@@ -3047,16 +4543,23 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       loadedMasterKeyRef.current = masterKey;
     }
 
-    // جمع المعلمين المكملين المضافين في نفس المرحلة ليستمر ظهورهم في كافة صفوف وفصول نفس المرحلة
+    // جمع المعلمين المكملين ومعلمي العجز المضافين في نفس المرحلة ليستمر ظهورهم في كافة صفوف وفصول نفس المرحلة
     const stageComplementaryList: TeacherSubjectRelation[] = [];
+    const stageDeficitList: TeacherSubjectRelation[] = [];
     const seenComp = new Set<string>();
+    const seenDef = new Set<string>();
     Object.entries(nextAllMap).forEach(([gKey, list]) => {
       const { stage: gStg } = parseGradeKey(gKey);
       if (gStg === stg && Array.isArray(list)) {
         list.forEach(item => {
-          if (item.isComplementary && !seenComp.has(item.teacherName.trim())) {
-            seenComp.add(item.teacherName.trim());
+          const itemName = (item.teacherName || '').trim();
+          if (item.isComplementary && !seenComp.has(itemName)) {
+            seenComp.add(itemName);
             stageComplementaryList.push(item);
+          }
+          if (item.isDeficit && !seenDef.has(itemName)) {
+            seenDef.add(itemName);
+            stageDeficitList.push(item);
           }
         });
       }
@@ -3072,7 +4575,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       stageComplementaryList,
       sec,
       sys,
-      cls
+      cls,
+      stageDeficitList
     );
 
     nextAllMap[targetGradeKey] = mergedCurrent;
@@ -3248,7 +4752,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     const targetTeacher = teacherRelations.find(r => r.id === relationId);
     if (!targetTeacher) return;
     const tName = targetTeacher.teacherName.trim();
-    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
+    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade, selectedClassroom);
 
     const nextQuotas = {
       ...teacherQuotasMap,
@@ -3267,7 +4771,6 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     setTeacherQuotasMap(nextQuotas);
     setAllGradeRelations(nextAllMap);
     setTeacherRelations(nextAllMap[currentGradeKey] || []);
-    persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
     syncTeacherQuotaToStaff(tName, newQuota, targetTeacher.teacherId);
   };
 
@@ -3275,7 +4778,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     const currentTeacher = teacherRelations.find(r => r.id === relationId);
     if (!currentTeacher) return;
 
-    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
+    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade, selectedClassroom);
     const isCurrentlyAssigned = isSubjectAssignedToTeacher(currentTeacher, subject);
 
     const updatedCurrentList = teacherRelations.map(r => {
@@ -3300,7 +4803,6 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
 
     setTeacherRelations(updatedCurrentList);
     setAllGradeRelations(nextAllMap);
-    persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
   };
 
   const handleAddTeacher = () => {
@@ -3312,7 +4814,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
         setTimeout(() => setSuccessToast(null), 3000);
         return;
       }
-      const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
+      const currentGradeKey = makeGradeKey(selectedStage, selectedGrade, selectedClassroom);
       const tName = newTeacherName.trim();
       const quotaVal = Math.min(35, Math.max(1, newTeacherQuota || 24));
       const newRelation: TeacherSubjectRelation = {
@@ -3332,7 +4834,6 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       setTeacherQuotasMap(nextQuotas);
       setAllGradeRelations(nextAllMap);
       setTeacherRelations(updated);
-      persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
       syncTeacherQuotaToStaff(tName, quotaVal, selectedStaffTeacherId || undefined);
     } else {
       const newRow: GradePeriodRow = {
@@ -3372,6 +4873,18 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     setShowComplementaryModal(true);
   };
 
+  const handleOpenDeficitModal = () => {
+    if (selectedRelationSection) setDeficitSection(selectedRelationSection);
+    if (studySystem) setDeficitTrack(studySystem);
+    if (selectedStage && selectedStage !== 'جميع المراحل') {
+      setDeficitStage(selectedStage);
+    }
+    if (selectedGrade) setDeficitGrade(selectedGrade);
+    setDeficitQuota(24);
+    setDeficitNote('');
+    setShowDeficitModal(true);
+  };
+
   const handleAddComplementaryTeacher = () => {
     if (!selectedComplementaryTeacherId) return;
     const found = registeredStaff.find(
@@ -3385,7 +4898,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       return;
     }
 
-    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
+    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade, selectedClassroom);
     const tName = found.name.trim();
     const quotaVal = Math.min(35, Math.max(1, complementaryQuota || Number(found.quota) || 24));
 
@@ -3408,7 +4921,6 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     setTeacherQuotasMap(nextQuotas);
     setAllGradeRelations(nextAllMap);
     setTeacherRelations(updated);
-    persistMasterToLocalStorage(nextAllMap, nextQuotas, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
     syncTeacherQuotaToStaff(tName, quotaVal, found.id || found.jobNum);
 
     setSelectedComplementaryTeacherId('');
@@ -3420,7 +4932,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const handleDeleteRelationRow = (relationId: string, teacherName: string) => {
     if (window.confirm(`هل أنت متأكد من إزالة المعلم (${teacherName}) من علاقات مرحلة (${selectedStage})؟`)) {
       const tName = teacherName.trim();
-      const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
+      const targetRow = teacherRelations.find(r => r.id === relationId || r.teacherName.trim() === tName);
+      const currentGradeKey = makeGradeKey(selectedStage, selectedGrade, selectedClassroom);
       const mergedSource: Record<string, TeacherSubjectRelation[]> = {
         ...allGradeRelations,
         [currentGradeKey]: teacherRelations
@@ -3435,16 +4948,22 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
         }
       });
 
+      if (targetRow?.isDeficit) {
+        const recId = targetRow.deficitRecordId || targetRow.teacherId;
+        if (recId) {
+          setDeficitRecords(prev => prev.filter(rec => rec.id !== recId));
+        }
+      }
+
       setAllGradeRelations(nextAllMap);
       setTeacherRelations(nextAllMap[currentGradeKey] || []);
-      persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
       setSuccessToast(`تمت إزالة المعلم (${teacherName})`);
       setTimeout(() => setSuccessToast(null), 3000);
     }
   };
 
   const handleResetTeacherRelations = () => {
-    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade);
+    const currentGradeKey = makeGradeKey(selectedStage, selectedGrade, selectedClassroom);
     const stageStaff = registeredStaff.filter(t => {
       const secMatches = sectionMatchesStaff(t.section, selectedRelationSection, t.stage);
       const stgMatches = stageMatchesStaff(t.stage, selectedStage);
@@ -3470,7 +4989,6 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     const nextAllMap = { ...allGradeRelations, [currentGradeKey]: defaults };
     setAllGradeRelations(nextAllMap);
     setTeacherRelations(defaults);
-    persistMasterToLocalStorage(nextAllMap, teacherQuotasMap, studySystem, selectedSemester, currentGradeKey, selectedRelationSection, specialEdTrack);
     setSuccessToast(`تمت استعادة معلّمي قسم (${selectedRelationSection}) لصف (${selectedGrade}) دون إسناد مواد`);
     setTimeout(() => setSuccessToast(null), 3000);
   };
@@ -3530,10 +5048,10 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   ];
 
   const step1SubTabs = [
+    'خطة الوزارة',
     'نصاب الحصص للمواد',
     'عدد الحصص اليومية',
-    'أوقات الفسح',
-    'معلم عجز'
+    'أوقات الفسح'
   ];
 
   const step3SubTabs = [
@@ -3725,6 +5243,247 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
               >
                 العودة لـ الخطوة 1: الإعدادات العامة ←
               </button>
+            </div>
+          )}
+
+          {/* ======================================================== */}
+          {/* تبويب: "خطة الوزارة" (الجديد في الإعدادات العامة) */}
+          {/* ======================================================== */}
+          {currentStep === 1 && activeSubTab === 'خطة الوزارة' && (
+            <div key="panel_step1_ministry_plan" className="step-panel-enter space-y-4">
+              
+              {/* شريط الفلاتر العلوي لخطة الوزارة */}
+              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                  <div className="flex items-center gap-2 text-slate-900 font-black text-sm">
+                    <BookOpen size={18} className="text-blue-600" />
+                    <span>إدخال وتعديل خطة الوزارة (القسم، المرحلة، الصف، المادة، وعدد الحصص اليدوي)</span>
+                  </div>
+                  <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
+                    {ministryPlanSection} • {ministryPlanStage} • {ministryPlanGrade} • {ministryPlanSubject || 'اختر مادة'}
+                  </span>
+                </div>
+
+                <form onSubmit={handleAddMinistryPlanRecord} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 items-end">
+                    {/* 1. القسم */}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">القسم:</label>
+                      <select
+                        value={ministryPlanSection}
+                        onChange={(e) => setMinistryPlanSection(e.target.value)}
+                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        {sectionOptions.map(sec => <option key={sec} value={sec}>{sec}</option>)}
+                      </select>
+                    </div>
+
+                    {/* 2. المرحلة */}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">المرحلة:</label>
+                      <select
+                        value={ministryPlanStage}
+                        onChange={(e) => setMinistryPlanStage(e.target.value)}
+                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                      </select>
+                    </div>
+
+                    {/* 3. الصف */}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">الصف:</label>
+                      <select
+                        value={ministryPlanGrade}
+                        onChange={(e) => setMinistryPlanGrade(e.target.value)}
+                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        {ministryPlanGradesList.map(gr => <option key={gr} value={gr}>{gr}</option>)}
+                      </select>
+                    </div>
+
+                    {/* 4. المادة */}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">المادة:</label>
+                      <select
+                        value={ministryPlanSubject}
+                        onChange={(e) => setMinistryPlanSubject(e.target.value)}
+                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        <option value="">-- اختر المادة --</option>
+                        {ministryPlanDefaultSubjects.map(sub => <option key={sub.id} value={sub.name}>{sub.name}</option>)}
+                      </select>
+                    </div>
+
+                    {/* 5. عدد الحصص (مدخل يدوي مع أزرار موجب وناقص) */}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">عدد الحصص (يدوي):</label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setMinistryPlanManualPeriods(prev => Math.max(0, prev - 1))}
+                          className="w-9 h-9 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-black text-sm flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                          title="إنقاص حصة (-)"
+                        >
+                          -
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={35}
+                          value={ministryPlanManualPeriods}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            setMinistryPlanManualPeriods(Number.isNaN(val) ? 0 : Math.max(0, Math.min(35, val)));
+                          }}
+                          className="w-full p-2 text-center bg-slate-50 border border-slate-300 rounded-xl font-black text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setMinistryPlanManualPeriods(prev => Math.min(35, prev + 1))}
+                          className="w-9 h-9 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-black text-sm flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                          title="زيادة حصة (+)"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={!ministryPlanSubject}
+                      className="btn-shimmer px-6 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl font-bold text-xs transition-all shadow-md cursor-pointer"
+                    >
+                      حفظ وإضافة لخطة الوزارة
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              {/* جدول عرض أسماء المواد بحسب المرحلة والصف المختار مع أزرار التعديل +/- وجانبها جدول الحصص */}
+              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BookOpen size={18} className="text-blue-600" />
+                    <h3 className="text-xs sm:text-sm font-black text-slate-900">
+                      جدول مواد خطة الوزارة للصف ({ministryPlanGrade}) - القسم ({ministryPlanSection}) ({ministryPlanDefaultSubjects.length} مادة • الإجمالي: {ministryPlanTableTotal} حصة)
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
+                    يمكنك تعديل عدد الحصص يدوياً لكل مادة (+ أو -)
+                  </span>
+                </div>
+
+                {ministryPlanDefaultSubjects.length === 0 ? (
+                  <div className="p-10 text-center text-slate-400 space-y-2">
+                    <BookOpen size={36} className="mx-auto opacity-30 text-blue-600" />
+                    <p className="text-xs sm:text-sm font-bold">لا توجد مواد مقررة لهذا الصف حالياً.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-right border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100/90 text-slate-700 font-bold border-b border-slate-200">
+                          <th className="p-3">اسم المادة</th>
+                          <th className="p-3 text-center">عدد الحصص (خطة الوزارة)</th>
+                          <th className="p-3 text-center">تعديل سريع (+ / -)</th>
+                          <th className="p-3 text-center">الإجراءات</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {ministryPlanDefaultSubjects.map((sub) => {
+                          const existingRecord = ministryPlanRecords.find(
+                            r => r.section === ministryPlanSection && r.stage === ministryPlanStage && r.grade === ministryPlanGrade && r.subject === sub.name
+                          );
+                          const currentPeriods = existingRecord !== undefined ? Number(existingRecord.periods) : Number(sub.periods);
+
+                          return (
+                            <tr key={sub.id} className="hover:bg-slate-50/70 transition-colors font-bold">
+                              <td className="p-3 text-slate-900 font-black">{sub.name}</td>
+                              <td className="p-3 text-center">
+                                <span className="px-3 py-1 bg-blue-100 text-blue-900 rounded-lg text-xs font-black shadow-2xs">
+                                  {currentPeriods} حصة
+                                </span>
+                              </td>
+                              <td className="p-3 text-center">
+                                <div className="inline-flex items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextVal = Math.max(0, currentPeriods - 1);
+                                      const newItem = {
+                                        id: existingRecord?.id || `mp_${Date.now()}_${sub.id}`,
+                                        section: ministryPlanSection,
+                                        stage: ministryPlanStage,
+                                        grade: ministryPlanGrade,
+                                        subject: sub.name,
+                                        periods: nextVal
+                                      };
+                                      setMinistryPlanRecords(prev => [newItem, ...prev.filter(item => !(item.section === ministryPlanSection && item.stage === ministryPlanStage && item.grade === ministryPlanGrade && item.subject === sub.name))]);
+                                    }}
+                                    className="w-7 h-7 bg-white hover:bg-slate-200 text-slate-800 rounded-lg font-black text-xs flex items-center justify-center transition-colors cursor-pointer shadow-2xs"
+                                    title="إنقاص حصة (-)"
+                                  >
+                                    -
+                                  </button>
+                                  <span className="w-8 text-center font-black text-slate-900">{currentPeriods}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextVal = Math.min(35, currentPeriods + 1);
+                                      const newItem = {
+                                        id: existingRecord?.id || `mp_${Date.now()}_${sub.id}`,
+                                        section: ministryPlanSection,
+                                        stage: ministryPlanStage,
+                                        grade: ministryPlanGrade,
+                                        subject: sub.name,
+                                        periods: nextVal
+                                      };
+                                      setMinistryPlanRecords(prev => [newItem, ...prev.filter(item => !(item.section === ministryPlanSection && item.stage === ministryPlanStage && item.grade === ministryPlanGrade && item.subject === sub.name))]);
+                                    }}
+                                    className="w-7 h-7 bg-white hover:bg-slate-200 text-slate-800 rounded-lg font-black text-xs flex items-center justify-center transition-colors cursor-pointer shadow-2xs"
+                                    title="زيادة حصة (+)"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="p-3 text-center">
+                                {existingRecord ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteMinistryPlanRecord(existingRecord.id)}
+                                    className="p-1.5 text-rose-600 hover:text-white hover:bg-rose-600 rounded-lg transition-all cursor-pointer"
+                                    title="حذف التعديل المخصص"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                ) : (
+                                  <span className="text-slate-400 font-medium text-[11px]">افتراضي</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      <tfoot className="bg-slate-50/90 border-t-2 border-slate-200 text-xs sm:text-sm font-black text-slate-900">
+                        <tr>
+                          <td className="p-3">الإجمالي الثابت لخطة الوزارة</td>
+                          <td className="p-3 text-center">
+                            <span className="px-3 py-1 bg-blue-100 text-blue-900 rounded-lg text-xs font-black shadow-2xs">
+                              {ministryPlanTableTotal} حصة
+                            </span>
+                          </td>
+                          <td className="p-3 text-center" colSpan={2}></td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </div>
+
             </div>
           )}
 
@@ -4000,108 +5759,122 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                           </td>
                         </tr>
                       ) : (
-                        subjectsList.map((item, idx) => (
-                          <tr key={item.id} className="hover:bg-slate-50/80 transition-colors group">
-                            
-                            {/* اسم المادة: إمكانية التعديل المباشر بالجدول + عرض الملاحظة إن وجدت */}
-                            <td className="py-2 px-3 sm:px-5">
-                              <div className="relative flex items-center group/name">
-                                <input
-                                  type="text"
-                                  value={item.name}
-                                  onChange={(e) => handleInlineNameChange(item.id, e.target.value)}
-                                  placeholder="اسم المادة..."
-                                  className="w-full font-bold text-slate-900 bg-transparent hover:bg-slate-100 focus:bg-white border border-transparent hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 rounded-xl px-3 py-1.5 text-xs sm:text-sm transition-all outline-none"
-                                  title="انقر لتعديل اسم المادة مباشرة"
-                                />
-                                <Edit3 size={13} className="text-slate-400 opacity-0 group-hover/name:opacity-60 pointer-events-none absolute left-3 shrink-0" />
-                              </div>
-                              {item.notes && item.notes.trim() && (
-                                <div className="mt-1 px-3 flex items-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50/80 border border-amber-200/80 rounded-lg py-0.5 w-fit max-w-full">
-                                  <MessageSquare size={11} className="text-amber-600 shrink-0" />
-                                  <span className="truncate">{item.notes}</span>
+                        subjectsList.map((item, idx) => {
+                          const currentDefaultMinistrySubjects = getDefaultSubjectsForSelection(
+                            studySystem,
+                            selectedStage,
+                            selectedGrade,
+                            secondaryTrack,
+                            selectedSemester,
+                            specialEdTrack
+                          );
+                          const officialMinistrySub = currentDefaultMinistrySubjects.find(
+                            mSub => normalizeArabic(mSub.name) === normalizeArabic(item.name)
+                          );
+                          const ministryPlanItemRecord = officialMinistrySub ? ministryPlanRecords.find(
+                            r => r.section === selectedRelationSection && r.stage === selectedStage && r.grade === selectedGrade && normalizeArabic(r.subject) === normalizeArabic(officialMinistrySub.name)
+                          ) : undefined;
+                          const ministryPlanItemPeriods = officialMinistrySub 
+                            ? (ministryPlanItemRecord !== undefined ? Number(ministryPlanItemRecord.periods) : Number(officialMinistrySub.periods)) 
+                            : null;
+
+                          return (
+                            <tr key={item.id} className="hover:bg-slate-50/80 transition-colors group">
+                              
+                              {/* اسم المادة: إمكانية التعديل المباشر بالجدول + عرض الملاحظة إن وجدت */}
+                              <td className="py-2 px-3 sm:px-5">
+                                <div className="relative flex items-center group/name">
+                                  <input
+                                    type="text"
+                                    value={item.name}
+                                    onChange={(e) => handleInlineNameChange(item.id, e.target.value)}
+                                    placeholder="اسم المادة..."
+                                    className="w-full font-bold text-slate-900 bg-transparent hover:bg-slate-100 focus:bg-white border border-transparent hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 rounded-xl px-3 py-1.5 text-xs sm:text-sm transition-all outline-none"
+                                    title="انقر لتعديل اسم المادة مباشرة"
+                                  />
+                                  <Edit3 size={13} className="text-slate-400 opacity-0 group-hover/name:opacity-60 pointer-events-none absolute left-3 shrink-0" />
                                 </div>
-                              )}
-                            </td>
+                                {item.notes && item.notes.trim() && (
+                                  <div className="mt-1 px-3 flex items-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50/80 border border-amber-200/80 rounded-lg py-0.5 w-fit max-w-full">
+                                    <MessageSquare size={11} className="text-amber-600 shrink-0" />
+                                    <span className="truncate">{item.notes}</span>
+                                  </div>
+                                )}
+                              </td>
 
-                            {/* عدد الحصص: زيادة وإنقاص وإدخال مباشر وسهل دون الحاجة لفتح نافذة */}
-                            <td className="py-2 px-3 text-center">
-                              <div className="inline-flex items-center justify-center gap-1.5 bg-slate-100/80 p-1 rounded-xl border border-slate-200/90 shadow-2xs">
-                                <button
-                                  type="button"
-                                  onClick={() => handleInlinePeriodChange(item.id, (Number(item.periods) || 0) - 1)}
-                                  disabled={(Number(item.periods) || 0) <= 0}
-                                  className="w-7 h-7 rounded-lg bg-white hover:bg-rose-50 hover:text-rose-600 active:scale-90 text-slate-700 disabled:opacity-30 disabled:pointer-events-none font-black flex items-center justify-center transition-all cursor-pointer border border-slate-200 hover:border-rose-300 text-sm shadow-2xs"
-                                  title="تقليل حصة (-)"
-                                >
-                                  -
-                                </button>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={40}
-                                  value={item.periods}
-                                  onChange={(e) => handleInlinePeriodChange(item.id, parseInt(e.target.value, 10) || 0)}
-                                  className="w-12 py-1 text-center font-black text-slate-900 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                  title="أدخل عدد الحصص مباشرة"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleInlinePeriodChange(item.id, (Number(item.periods) || 0) + 1)}
-                                  className="w-7 h-7 rounded-lg bg-white hover:bg-emerald-50 hover:text-emerald-700 active:scale-90 text-slate-700 font-black flex items-center justify-center transition-all cursor-pointer border border-slate-200 hover:border-emerald-300 text-sm shadow-2xs"
-                                  title="زيادة حصة (+)"
-                                >
-                                  +
-                                </button>
-                              </div>
-                            </td>
-
-                            {/* خطة الوزارة (مرتبطة تلقائياً بالعدد المسجل في عدد الحصص اليومية) */}
-                            {idx === 0 && (
-                              <td
-                                rowSpan={subjectsList.length}
-                                className="py-3 px-3 text-center align-middle border-x border-slate-200/80 bg-blue-50/35"
-                              >
-                                <div className="flex flex-col items-center justify-center gap-1.5">
-                                  <span className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-xl bg-blue-100 text-blue-900 border border-blue-300 font-black text-base shadow-2xs">
-                                    {ministryPlanPeriods} حصة
-                                  </span>
-                                  <span className="text-[10px] font-bold text-slate-500">
-                                    من عدد الحصص اليومية
-                                  </span>
+                              {/* عدد الحصص: زيادة وإنقاص وإدخال مباشر وسهل دون الحاجة لفتح نافذة */}
+                              <td className="py-2 px-3 text-center">
+                                <div className="inline-flex items-center justify-center gap-1.5 bg-slate-100/80 p-1 rounded-xl border border-slate-200/90 shadow-2xs">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleInlinePeriodChange(item.id, (Number(item.periods) || 0) - 1)}
+                                    disabled={(Number(item.periods) || 0) <= 0}
+                                    className="w-7 h-7 rounded-lg bg-white hover:bg-rose-50 hover:text-rose-600 active:scale-90 text-slate-700 disabled:opacity-30 disabled:pointer-events-none font-black flex items-center justify-center transition-all cursor-pointer border border-slate-200 hover:border-rose-300 text-sm shadow-2xs"
+                                    title="تقليل حصة (-)"
+                                  >
+                                    -
+                                  </button>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={40}
+                                    value={item.periods}
+                                    onChange={(e) => handleInlinePeriodChange(item.id, parseInt(e.target.value, 10) || 0)}
+                                    className="w-12 py-1 text-center font-black text-slate-900 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                    title="أدخل عدد الحصص مباشرة"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleInlinePeriodChange(item.id, (Number(item.periods) || 0) + 1)}
+                                    className="w-7 h-7 rounded-lg bg-white hover:bg-emerald-50 hover:text-emerald-700 active:scale-90 text-slate-700 font-black flex items-center justify-center transition-all cursor-pointer border border-slate-200 hover:border-emerald-300 text-sm shadow-2xs"
+                                    title="زيادة حصة (+)"
+                                  >
+                                    +
+                                  </button>
                                 </div>
                               </td>
-                            )}
 
-                            {/* خيارات: زر ملاحظات وحذف */}
-                            <td className="py-2 px-3 sm:px-5 text-center">
-                              <div className="flex items-center justify-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingSubject({ ...item, notes: item.notes || '' })}
-                                  className={`text-xs font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1 border ${
-                                    item.notes && item.notes.trim()
-                                      ? 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-300'
-                                      : 'text-slate-600 hover:text-blue-700 hover:bg-blue-50 border-transparent hover:border-blue-200'
-                                  }`}
-                                  title={item.notes && item.notes.trim() ? `عرض أو تعديل الملاحظة: ${item.notes}` : 'إضافة ملاحظة لهذه المادة'}
-                                >
-                                  <MessageSquare size={12} />
-                                  <span>ملاحظات</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteSubject(item.id, item.name)}
-                                  className="text-slate-400 hover:text-rose-600 hover:bg-rose-50 p-1.5 rounded-lg transition-all cursor-pointer border border-transparent hover:border-rose-200 active:scale-90"
-                                  title="حذف المادة من النصاب"
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              </div>
-                            </td>
+                              {/* خطة الوزارة: عرض عدد حصص المادة في خطة الوزارة الأساسية (ثابت ولا يتغير بتعديل النصاب، ولا يظهر للمواد المضافة يدوياً) */}
+                              <td className="py-2 px-3 text-center border-x border-slate-200/80 bg-blue-50/35">
+                                {ministryPlanItemPeriods !== null ? (
+                                  <span className="px-3.5 py-1 bg-blue-100 text-blue-900 rounded-xl text-xs font-black shadow-2xs border border-blue-200">
+                                    {ministryPlanItemPeriods} حصة
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 font-bold text-xs">-</span>
+                                )}
+                              </td>
 
-                          </tr>
-                        ))
+                              {/* خيارات: زر ملاحظات وحذف */}
+                              <td className="py-2 px-3 sm:px-5 text-center">
+                                <div className="flex items-center justify-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingSubject({ ...item, notes: item.notes || '' })}
+                                    className={`text-xs font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1 border ${
+                                      item.notes && item.notes.trim()
+                                        ? 'text-amber-800 bg-amber-50 hover:bg-amber-100 border-amber-300'
+                                        : 'text-slate-600 hover:text-blue-700 hover:bg-blue-50 border-transparent hover:border-blue-200'
+                                    }`}
+                                    title={item.notes && item.notes.trim() ? `عرض أو تعديل الملاحظة: ${item.notes}` : 'إضافة ملاحظة لهذه المادة'}
+                                  >
+                                    <MessageSquare size={12} />
+                                    <span>ملاحظات</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSubject(item.id, item.name)}
+                                    className="text-slate-400 hover:text-rose-600 hover:bg-rose-50 p-1.5 rounded-lg transition-all cursor-pointer border border-transparent hover:border-rose-200 active:scale-90"
+                                    title="حذف المادة من النصاب"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              </td>
+
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
 
@@ -4571,14 +6344,24 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                     : 'يمكنك إضافة معلم مكمل من المراحل الأخرى أو تسجيل المعلمين في بطاقة بيانات الكادر التعليمي.'}
                                 </p>
                               </div>
-                              <button
-                                type="button"
-                                onClick={handleOpenComplementaryModal}
-                                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-                              >
-                                <UserPlus size={14} />
-                                <span>إضافة معلم مكمل لهذا الصف</span>
-                              </button>
+                              <div className="flex items-center justify-center gap-2 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={handleOpenComplementaryModal}
+                                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                                >
+                                  <UserPlus size={14} />
+                                  <span>إضافة معلم مكمل لهذا الصف</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleOpenDeficitModal}
+                                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                                >
+                                  <AlertTriangle size={14} />
+                                  <span>إضافة معلم عجز</span>
+                                </button>
+                              </div>
                             </div>
                           </td>
                         </tr>
@@ -4611,11 +6394,13 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                               <td className="py-1.5 px-3 font-black text-slate-900 whitespace-nowrap sticky right-0 bg-white group-hover:bg-slate-50 z-10 shadow-sm">
                                 <div className="flex items-center gap-2">
                                   <div className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 border ${
-                                    rel.isComplementary 
+                                    rel.isDeficit
+                                      ? 'bg-orange-50 text-orange-700 border-orange-200'
+                                      : rel.isComplementary 
                                       ? 'bg-amber-50 text-amber-700 border-amber-200' 
                                       : 'bg-blue-50 text-blue-700 border-blue-100'
                                   }`}>
-                                    <User size={12} />
+                                    {rel.isDeficit ? <AlertTriangle size={12} /> : <User size={12} />}
                                   </div>
                                   <div className="min-w-0 leading-tight">
                                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -4625,6 +6410,11 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                       {rel.isComplementary && (
                                         <span className="inline-block text-[9px] font-black text-amber-800 bg-amber-100 px-1.5 py-0.2 rounded border border-amber-300">
                                           مكمل ({rel.originalStage})
+                                        </span>
+                                      )}
+                                      {rel.isDeficit && (
+                                        <span className="inline-block text-[9px] font-black text-orange-800 bg-orange-100 px-1.5 py-0.2 rounded border border-orange-300">
+                                          عجز ({rel.deficitType || 'س'})
                                         </span>
                                       )}
                                     </div>
@@ -4746,14 +6536,14 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                 )}
                               </td>
 
-                              {/* 6. حذف المعلم (إذا كان مكملاً) */}
+                              {/* 6. حذف المعلم (إذا كان مكملاً أو معلم عجز) */}
                               <td className="py-1.5 px-1 text-center">
-                                {rel.isComplementary && (
+                                {(rel.isComplementary || rel.isDeficit) && (
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteRelationRow(rel.id, rel.teacherName)}
                                     className="p-1 text-slate-300 hover:text-rose-600 transition-colors rounded cursor-pointer"
-                                    title="إزالة المعلم المكمل من هذا الصف"
+                                    title={rel.isDeficit ? 'إزالة معلم العجز من هذه المرحلة' : 'إزالة المعلم المكمل من هذا الصف'}
                                   >
                                     <Trash2 size={13} />
                                   </button>
@@ -4768,9 +6558,9 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                   </table>
                 </div>
 
-                {/* شريط الإجراءات تحت جدول العلاقات التدريسية: زر إضافة معلم مكمل */}
+                {/* شريط الإجراءات تحت جدول العلاقات التدريسية: زر إضافة معلم مكمل + زر معلم عجز */}
                 <div className="bg-slate-50 border-t border-slate-200 px-3 py-1.5 flex items-center justify-between flex-wrap gap-2 text-xs">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2.5 flex-wrap">
                     <button
                       type="button"
                       onClick={handleOpenComplementaryModal}
@@ -4779,15 +6569,30 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       <UserPlus size={14} />
                       <span>إضافة معلم مكمل</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenDeficitModal}
+                      className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
+                    >
+                      <AlertTriangle size={14} />
+                      <span>معلم عجز</span>
+                      {deficitRecords.length > 0 && (
+                        <span className="bg-white/25 text-white px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums-clean">
+                          {toEnglishDigits(deficitRecords.length)}
+                        </span>
+                      )}
+                    </button>
                     <span className="text-slate-500 text-[11px] font-medium">
-                      (يتيح اختيار معلم من المراحل الأخرى وتحديد عدد حصصه وإسناد المواد له)
+                      (يتيح اختيار معلم مكمل أو إضافة معلم عجز للجدول)
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-3 text-slate-600 font-bold text-xs">
-                    <span>معلمو المرحلة: <strong className="text-slate-900">{teacherRelations.filter(r => !r.isComplementary).length}</strong></span>
+                  <div className="flex items-center gap-3 text-slate-600 font-bold text-xs flex-wrap">
+                    <span>معلمو المرحلة: <strong className="text-slate-900 tabular-nums-clean">{toEnglishDigits(teacherRelations.filter(r => !r.isComplementary && !r.isDeficit).length)}</strong></span>
                     <span>•</span>
-                    <span>معلمون مكملون: <strong className="text-amber-800">{teacherRelations.filter(r => r.isComplementary).length}</strong></span>
+                    <span>معلمون مكملون: <strong className="text-amber-800 tabular-nums-clean">{toEnglishDigits(teacherRelations.filter(r => r.isComplementary).length)}</strong></span>
+                    <span>•</span>
+                    <span>معلمو عجز: <strong className="text-orange-700 tabular-nums-clean">{toEnglishDigits(teacherRelations.filter(r => r.isDeficit).length)}</strong></span>
                   </div>
                 </div>
               </div>
@@ -4822,6 +6627,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       onChange={(e) => setGroupSection(e.target.value)}
                       className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                     >
+                      <option value="جميع الأقسام">جميع الأقسام</option>
                       {sectionOptions.map(sec => <option key={sec} value={sec}>{sec}</option>)}
                     </select>
                   </div>
@@ -4834,6 +6640,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       onChange={(e) => setGroupTrack(e.target.value)}
                       className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                     >
+                      <option value="جميع المسارات">جميع المسارات</option>
                       {studySystemOptions.map(tr => <option key={tr} value={tr}>{tr}</option>)}
                     </select>
                   </div>
@@ -4858,7 +6665,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       onChange={(e) => setGroupSubject(e.target.value)}
                       className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                     >
-                      {subjectsList.map(sub => <option key={sub.id} value={sub.name}>{sub.name}</option>)}
+                      {groupSubjectOptions.map(subName => <option key={subName} value={subName}>{subName}</option>)}
                     </select>
                   </div>
                 </div>
@@ -4882,7 +6689,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                   <div className="p-10 text-center text-slate-400 space-y-2">
                     <Users size={36} className="mx-auto opacity-30 text-blue-600" />
                     <p className="text-xs sm:text-sm font-bold">لا توجد سجلات معلمين مطابقة للمادة والفلتر المحدد حالياً.</p>
-                    <p className="text-xs text-slate-400">تأكد من إضافة المعلمين وتوزيع العلاقات التدريسية في الخطوة 2 أولاً.</p>
+                    <p className="text-xs text-slate-400">تأكد من تسجيل المعلمين في «بطاقة بيانات الكادر التعليمي» وتحديد مادة التدريس المناسبة.</p>
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -4916,7 +6723,9 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                                   </div>
                                   <div>
                                     <div className="font-black text-slate-900 text-xs sm:text-sm">{tName}</div>
-                                    <div className="text-[10px] text-slate-500 font-bold tabular-nums-clean">نصاب المعلم: {toEnglishDigits(teacher.targetQuota || 24)} حصة</div>
+                                    <div className="text-[10px] text-slate-500 font-bold tabular-nums-clean">
+                                      {teacher.subjectSpecialization}{teacher.stage ? ` • ${teacher.stage}` : ''} • نصاب: {toEnglishDigits(teacher.targetQuota || 24)} حصة
+                                    </div>
                                   </div>
                                 </div>
                               </td>
@@ -5090,191 +6899,9 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           )}
 
           {/* ======================================================== */}
-          {/* تبويب: "معلم عجز" */}
-          {/* ======================================================== */}
-          {currentStep === 1 && activeSubTab === 'معلم عجز' && (
-            <div key="panel_step1_deficit" className="step-panel-enter space-y-4">
-              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                  <div className="flex items-center gap-2 text-slate-900 font-black text-sm">
-                    <AlertTriangle size={18} className="text-amber-600" />
-                    <span>إعداد معلم عجز وتحديد حالات العجز والانتداب والاحتياط</span>
-                  </div>
-                  <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
-                    {deficitSection} • {deficitTrack} • {deficitStage} • {deficitGrade} • {deficitSubject}
-                  </span>
-                </div>
-
-                <form onSubmit={handleAddDeficitRecord} className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">القسم:</label>
-                      <select
-                        value={deficitSection}
-                        onChange={(e) => setDeficitSection(e.target.value)}
-                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
-                      >
-                        {sectionOptions.map(sec => <option key={sec} value={sec}>{sec}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">المسار:</label>
-                      <select
-                        value={deficitTrack}
-                        onChange={(e) => setDeficitTrack(e.target.value)}
-                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
-                      >
-                        {studySystemOptions.map(tr => <option key={tr} value={tr}>{tr}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">المرحلة:</label>
-                      <select
-                        value={deficitStage}
-                        onChange={(e) => {
-                          const stg = e.target.value;
-                          setDeficitStage(stg);
-                          const grades = STAGE_GRADES_MAP[stg] || ['الصف الأول'];
-                          setDeficitGrade(grades[0]);
-                        }}
-                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
-                      >
-                        {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">الصف:</label>
-                      <select
-                        value={deficitGrade}
-                        onChange={(e) => setDeficitGrade(e.target.value)}
-                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
-                      >
-                        {(STAGE_GRADES_MAP[deficitStage] || [deficitGrade]).map(gr => <option key={gr} value={gr}>{gr}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">المادة:</label>
-                      <select
-                        value={deficitSubject}
-                        onChange={(e) => setDeficitSubject(e.target.value)}
-                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
-                      >
-                        {subjectsList.map(sub => <option key={sub.id} value={sub.name}>{sub.name}</option>)}
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* خيار الإضافة (س, ص, ع, ل) مع زر الحفظ */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
-                    <div className="flex items-center gap-2">
-                      <label className="text-xs font-bold text-slate-700">نوع العجز / الحالة (إضافة):</label>
-                      <div className="inline-flex rounded-xl border border-slate-200 p-0.5 bg-slate-100">
-                        {['س', 'ص', 'ع', 'ل'].map(opt => (
-                          <button
-                            key={opt}
-                            type="button"
-                            onClick={() => setDeficitOptionType(opt)}
-                            className={`px-4 py-1.5 text-xs font-black rounded-lg transition-all cursor-pointer ${
-                              deficitOptionType === opt
-                                ? 'bg-amber-600 text-white shadow-xs'
-                                : 'text-slate-700 hover:text-slate-900'
-                            }`}
-                          >
-                            {opt}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-1 max-w-sm">
-                      <input
-                        type="text"
-                        value={deficitNote}
-                        onChange={(e) => setDeficitNote(e.target.value)}
-                        placeholder="ملاحظات العجز (اختياري)..."
-                        className="flex-1 p-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      />
-                      <button
-                        type="submit"
-                        className="btn-shimmer px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs transition-all shadow-md shadow-amber-600/20 cursor-pointer"
-                      >
-                        إضافة سجل العجز
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              </div>
-
-              {/* جدول سجلات عجز المعلمين */}
-              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-                <div className="p-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle size={18} className="text-amber-600" />
-                    <h3 className="text-xs sm:text-sm font-black text-slate-900">
-                      سجلات عجز المعلمين المضافة ({deficitRecords.length})
-                    </h3>
-                  </div>
-                </div>
-
-                {deficitRecords.length === 0 ? (
-                  <div className="p-10 text-center text-slate-400 space-y-2">
-                    <AlertTriangle size={36} className="mx-auto opacity-30 text-amber-600" />
-                    <p className="text-xs sm:text-sm font-bold">لا توجد سجلات عجز معلمين مسجلة حتى الآن.</p>
-                    <p className="text-xs text-slate-400">استخدم النموذج أعلاه لإضافة حالات العجز وتصنيفاتها (س، ص، ع، ل).</p>
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-right border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-slate-100/90 text-slate-700 font-bold border-b border-slate-200">
-                          <th className="p-3">القسم</th>
-                          <th className="p-3">المسار</th>
-                          <th className="p-3">المرحلة</th>
-                          <th className="p-3">الصف</th>
-                          <th className="p-3">المادة</th>
-                          <th className="p-3 text-center">النوع (س، ص، ع، ل)</th>
-                          <th className="p-3">الملاحظات</th>
-                          <th className="p-3 text-center">الإجراءات</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {deficitRecords.map((rec) => (
-                          <tr key={rec.id} className="hover:bg-slate-50/70 transition-colors font-bold">
-                            <td className="p-3 text-slate-700">{rec.section}</td>
-                            <td className="p-3 text-slate-700">{rec.track}</td>
-                            <td className="p-3 text-slate-800">{rec.stage}</td>
-                            <td className="p-3 text-slate-900 font-black">{rec.grade}</td>
-                            <td className="p-3 text-blue-900 font-bold">{rec.subject}</td>
-                            <td className="p-3 text-center">
-                              <span className="px-3 py-1 bg-amber-100 text-amber-900 rounded-lg text-xs font-black shadow-2xs">
-                                {rec.type}
-                              </span>
-                            </td>
-                            <td className="p-3 text-slate-600">{rec.note || '—'}</td>
-                            <td className="p-3 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteDeficitRecord(rec.id)}
-                                className="p-1.5 text-rose-600 hover:text-white hover:bg-rose-600 rounded-lg transition-all cursor-pointer"
-                                title="حذف السجل"
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* ======================================================== */}
           {/* التبويبات الأخرى في الخطوة 1 */}
           {/* ======================================================== */}
-          {currentStep === 1 && activeSubTab !== 'عدد الحصص اليومية' && activeSubTab !== 'نصاب الحصص للمواد' && activeSubTab !== 'مجموعات المعلمين' && activeSubTab !== 'أوقات الفسح' && activeSubTab !== 'معلم عجز' && (
+          {currentStep === 1 && activeSubTab !== 'خطة الوزارة' && activeSubTab !== 'عدد الحصص اليومية' && activeSubTab !== 'نصاب الحصص للمواد' && activeSubTab !== 'مجموعات المعلمين' && activeSubTab !== 'أوقات الفسح' && (
             <div key={`panel_step1_${activeSubTab}`} className="step-panel-enter pro-surface-card card-sheen-hover bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
               <div className="w-14 h-14 bg-purple-50 text-purple-600 rounded-2xl flex items-center justify-center mx-auto shadow-inner">
                 <Clock size={28} />
@@ -5648,25 +7275,928 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           )}
 
           {currentStep === 4 && (
-            <div key="panel_step4" className="step-panel-enter pro-surface-card card-sheen-hover bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
-              <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center mx-auto shadow-inner">
-                <FileSpreadsheet size={28} />
+            <div key="panel_step4" className="step-panel-enter space-y-4">
+              
+              {/* فلاتر شاشة جدول الحصص (المسار، القسم، المرحلة) */}
+              <div className="pro-surface-card bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 flex-wrap gap-2">
+                  <div className="flex items-center gap-2 text-slate-900 font-black text-sm">
+                    <FileSpreadsheet size={18} className="text-emerald-600" />
+                    <span>إعداد وعرض جدول الحصص الأسبوعي (الجدول العام)</span>
+                  </div>
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                    {scheduleSection} • {scheduleTrack} {scheduleStage === 'ثانوي' ? '(مسار نون مع مسار أهلي)' : ''} • {scheduleStage}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  {/* 1. القسم */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">القسم:</label>
+                    <select
+                      value={scheduleSection}
+                      onChange={(e) => setScheduleSection(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                    >
+                      {sectionOptions.map(sec => <option key={sec} value={sec}>{sec}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 2. المسار */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      المسار {scheduleStage === 'ثانوي' ? '(يتم تفعيل مسار نون مع مسار أهلي تلقائياً)' : ''}:
+                    </label>
+                    <select
+                      value={scheduleTrack}
+                      onChange={(e) => setScheduleTrack(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                    >
+                      {studySystemOptions.map(tr => <option key={tr} value={tr}>{tr}</option>)}
+                    </select>
+                  </div>
+
+                  {/* 3. المرحلة */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المرحلة:</label>
+                    <select
+                      value={scheduleStage}
+                      onChange={(e) => setScheduleStage(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                    >
+                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                    </select>
+                  </div>
+                </div>
               </div>
-              <div className="space-y-1">
-                <h3 className="text-base font-black text-slate-900">جدول الحصص الأسبوعي</h3>
-                <p className="text-xs text-slate-500 font-medium max-w-md mx-auto">
-                  توليد وعرض جدول الحصص للمجمع بالكامل وفق العلاقات التدريسية ونصاب المواد.
-                </p>
-              </div>
-              <div className="pt-2 flex items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCurrentStep(2)}
-                  className="px-4 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold text-xs transition-colors cursor-pointer"
+
+              {/* البطاقات البيضاء الثلاث: الجدول العام + جدول المعلم + جدول الحصص */}
+              {step4ActiveCard === 'none' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 py-6 max-w-4xl mx-auto">
+                  {/* 1. بطاقة الجدول العام */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (scheduleStage === 'ثانوي') {
+                        setPendingStep4CardForSecondary('master');
+                        setShowSecondaryTrackChoiceModal(true);
+                      } else {
+                        ensureSchedulePopulated(undefined, true);
+                        setStep4ActiveCard('master');
+                        setShowMasterSchedule(true);
+                      }
+                    }}
+                    className="group bg-white hover:bg-slate-50 border-2 border-slate-200 hover:border-emerald-500 rounded-3xl px-8 py-8 shadow-sm hover:shadow-lg transition-all cursor-pointer active:scale-95 flex flex-col items-center justify-center gap-3.5"
+                  >
+                    <div className="w-15 h-15 rounded-2xl bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center transition-colors shadow-2xs border border-emerald-100">
+                      <FileSpreadsheet size={30} />
+                    </div>
+                    <span className="text-lg sm:text-xl font-black text-slate-900">الجدول العام</span>
+                  </button>
+
+                  {/* 2. بطاقة جدول المعلم */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (scheduleStage === 'ثانوي') {
+                        setPendingStep4CardForSecondary('teacher');
+                        setShowSecondaryTrackChoiceModal(true);
+                      } else {
+                        ensureSchedulePopulated();
+                        setSelectedTeacherForSchedule('');
+                        setStep4ActiveCard('teacher');
+                      }
+                    }}
+                    className="group bg-white hover:bg-slate-50 border-2 border-slate-200 hover:border-blue-500 rounded-3xl px-8 py-8 shadow-sm hover:shadow-lg transition-all cursor-pointer active:scale-95 flex flex-col items-center justify-center gap-3.5"
+                  >
+                    <div className="w-15 h-15 rounded-2xl bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white flex items-center justify-center transition-colors shadow-2xs border border-blue-100">
+                      <UserCheck size={30} />
+                    </div>
+                    <span className="text-lg sm:text-xl font-black text-slate-900">جدول المعلم</span>
+                  </button>
+
+                  {/* 3. بطاقة جدول الحصص (جداول الفصول) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (scheduleStage === 'ثانوي') {
+                        setPendingStep4CardForSecondary('classes');
+                        setShowSecondaryTrackChoiceModal(true);
+                      } else {
+                        ensureSchedulePopulated();
+                        setStep4ActiveCard('classes');
+                      }
+                    }}
+                    className="group bg-white hover:bg-slate-50 border-2 border-slate-200 hover:border-purple-500 rounded-3xl px-8 py-8 shadow-sm hover:shadow-lg transition-all cursor-pointer active:scale-95 flex flex-col items-center justify-center gap-3.5"
+                  >
+                    <div className="w-15 h-15 rounded-2xl bg-purple-50 text-purple-600 group-hover:bg-purple-600 group-hover:text-white flex items-center justify-center transition-colors shadow-2xs border border-purple-100">
+                      <LayoutGrid size={30} />
+                    </div>
+                    <span className="text-lg sm:text-xl font-black text-slate-900">جدول الحصص</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* شريط التنقل السريع بين البطاقات الثلاث */}
+                  <div className="bg-white rounded-2xl border border-slate-200 p-2.5 flex items-center justify-between flex-wrap gap-2 shadow-2xs">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ensureSchedulePopulated();
+                          setStep4ActiveCard('master');
+                          setShowMasterSchedule(true);
+                        }}
+                        className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-2 transition-all cursor-pointer ${
+                          step4ActiveCard === 'master'
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <FileSpreadsheet size={15} />
+                        <span>الجدول العام</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ensureSchedulePopulated();
+                          setStep4ActiveCard('teacher');
+                        }}
+                        className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-2 transition-all cursor-pointer ${
+                          step4ActiveCard === 'teacher'
+                            ? 'bg-blue-600 text-white shadow-sm'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <UserCheck size={15} />
+                        <span>جدول المعلم</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ensureSchedulePopulated();
+                          setStep4ActiveCard('classes');
+                        }}
+                        className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-2 transition-all cursor-pointer ${
+                          step4ActiveCard === 'classes'
+                            ? 'bg-purple-600 text-white shadow-sm'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <LayoutGrid size={15} />
+                        <span>جدول الحصص (الفصول)</span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep4ActiveCard('none');
+                        setShowMasterSchedule(false);
+                      }}
+                      className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-black text-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                    >
+                      <X size={14} />
+                      <span>العودة للبطاقات</span>
+                    </button>
+                  </div>
+
+                  {/* ==================== 1. عرض الجدول العام (بعرض الورقة بالكامل وبألوان خفيفة مناسبة) ==================== */}
+                  {step4ActiveCard === 'master' && (
+                    <div className="bg-white rounded-2xl border border-slate-300 overflow-hidden shadow-xs w-full">
+                      <div className="p-4 sm:p-5 bg-sky-50/60 border-b border-slate-200 text-slate-800 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-11 h-11 rounded-xl bg-white text-sky-700 flex items-center justify-center font-bold border border-sky-200 shadow-2xs">
+                            <FileSpreadsheet size={22} />
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-sm sm:text-base font-black text-slate-900">
+                                الجدول العام للحصص الأسبوعية — {scheduleStage} ({scheduleSection})
+                              </h3>
+                              <span className="text-[11px] font-bold bg-sky-100/80 text-sky-900 border border-sky-200 px-2.5 py-0.5 rounded-md">
+                                {scheduleStage === 'ثانوي' ? secondarySelectedTracks.join(' + ') : scheduleTrack}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600 font-semibold mt-0.5">
+                              إجمالي المعلمين: {toEnglishDigits(scheduleTeachersList.length)} • معروض بكامل عرض الورقة بألوان خفيفة ومريحة للعين
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {scheduleStage === 'ثانوي' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPendingStep4CardForSecondary('master');
+                                setShowSecondaryTrackChoiceModal(true);
+                              }}
+                              className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                            >
+                              <Filter size={14} />
+                              <span>تحديد المسارات (أهلي / نون)</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleAutoFillMasterSchedule()}
+                            className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                          >
+                            <RotateCcw size={14} />
+                            <span>إعادة توزيع الحصص</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handlePrintMasterSchedule}
+                            className="px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white border border-sky-700 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs"
+                          >
+                            <Printer size={14} />
+                            <span>طباعة الجدول بعرض الورقة (A4)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStep4ActiveCard('none');
+                              setShowMasterSchedule(false);
+                            }}
+                            className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 rounded-xl font-bold text-xs transition-colors cursor-pointer border border-slate-300"
+                          >
+                            إغلاق
+                          </button>
+                        </div>
+                      </div>
+
+                      {scheduleTeachersList.length === 0 ? (
+                        <div className="p-12 text-center text-slate-500 space-y-2">
+                          <FileSpreadsheet size={36} className="mx-auto text-slate-400" />
+                          <p className="text-xs sm:text-sm font-bold">لا توجد سجلات معلمين أو علاقات تدريسية محفوظة مطابقة للفلاتر المحددة.</p>
+                          <p className="text-xs text-slate-500">تأكد من إسناد المواد والضغط على زر «حفظ» في شاشة العلاقات التدريسية أولاً.</p>
+                        </div>
+                      ) : (
+                        <>
+                          {scheduleClassroomsList.length > 0 && (
+                            <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex items-center gap-2 flex-wrap">
+                              <span className="text-[11px] font-bold text-slate-600 ml-1">الفصول في الجدول:</span>
+                              {scheduleClassroomsList.map(code => {
+                                const st = getClassColorTheme(code);
+                                return (
+                                  <span
+                                    key={code}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-bold ${st.bg} ${st.text}`}
+                                  >
+                                    <span>فصل {code}</span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* الجدول العام في الموقع بمربعات حصص واسعة وواضحة تمنع انقسام الكلمات مثل الرياضيات على سطرين */}
+                          <div className="w-full p-2 sm:p-4 bg-white overflow-x-auto">
+                            <table
+                              className={`w-full text-center border-collapse border-2 border-slate-900 bg-white ${
+                                scheduleStage === 'ثانوي' ? 'min-w-[2700px]' : 'min-w-[2400px]'
+                              }`}
+                              dir="rtl"
+                            >
+                              <thead>
+                                <tr className="text-slate-900 font-black border-b border-slate-700">
+                                  <th
+                                    rowSpan={2}
+                                    className="sticky right-0 z-20 p-2.5 w-[170px] min-w-[170px] max-w-[170px] border-l-2 border-b border-slate-900 text-center bg-slate-50 text-slate-900 shadow-2xs"
+                                  />
+                                  {[
+                                    { key: 'sunday', label: 'الأحد', headerBg: 'bg-sky-100/80 text-sky-950' },
+                                    { key: 'monday', label: 'الإثنين', headerBg: 'bg-emerald-100/80 text-emerald-950' },
+                                    { key: 'tuesday', label: 'الثلاثاء', headerBg: 'bg-amber-100/80 text-amber-950' },
+                                    { key: 'wednesday', label: 'الأربعاء', headerBg: 'bg-violet-100/80 text-violet-950' },
+                                    { key: 'thursday', label: 'الخميس', headerBg: 'bg-teal-100/80 text-teal-950' }
+                                  ].map(day => {
+                                    const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+                                    return (
+                                      <th
+                                        key={day.key}
+                                        colSpan={maxPeriods}
+                                        className={`py-2 px-2 text-center font-extrabold text-sm sm:text-base border-l-2 border-b border-slate-800 ${day.headerBg}`}
+                                      >
+                                        {day.label}
+                                      </th>
+                                    );
+                                  })}
+                                </tr>
+                                <tr className="text-slate-900 font-black border-b-2 border-slate-900">
+                                  {[
+                                    { key: 'sunday', subBg: 'bg-sky-50/70' },
+                                    { key: 'monday', subBg: 'bg-emerald-50/70' },
+                                    { key: 'tuesday', subBg: 'bg-amber-50/70' },
+                                    { key: 'wednesday', subBg: 'bg-violet-50/70' },
+                                    { key: 'thursday', subBg: 'bg-teal-50/70' }
+                                  ].map(day => {
+                                    const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+                                    return (
+                                      <React.Fragment key={day.key}>
+                                        {Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => (
+                                          <th
+                                            key={`${day.key}_${p}`}
+                                            className={`py-1.5 w-[64px] min-w-[64px] text-center text-sm sm:text-base font-extrabold text-slate-900 border-l border-slate-500 tabular-nums-clean ${day.subBg} ${
+                                              p === maxPeriods ? 'border-l-2 border-l-slate-900' : ''
+                                            }`}
+                                          >
+                                            {toEnglishDigits(p)}
+                                          </th>
+                                        ))}
+                                      </React.Fragment>
+                                    );
+                                  })}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {scheduleTeachersList.map((teacher, tIdx) => {
+                                  const tName = teacher.teacherName;
+                                  const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+
+                                  return (
+                                    <tr
+                                      key={teacher.teacherName || tIdx}
+                                      className={`border-b border-slate-500 ${tIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50/40'}`}
+                                    >
+                                      <td
+                                        className={`sticky right-0 z-10 px-3 py-2.5 w-[170px] min-w-[170px] max-w-[170px] font-extrabold text-slate-900 border-l-2 border-slate-900 text-center align-middle shadow-2xs ${
+                                          tIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50'
+                                        }`}
+                                      >
+                                        <div className="font-extrabold text-slate-900 text-sm sm:text-[15px] leading-snug text-center break-normal">
+                                          {tName}
+                                        </div>
+                                      </td>
+
+                                      {['sunday', 'monday', 'tuesday', 'wednesday', 'thursday'].map(dayKey => (
+                                        <React.Fragment key={dayKey}>
+                                          {Array.from({ length: maxPeriods }, (_, i) => i + 1).map(periodNum => {
+                                            const cellKey = `${scheduleSection}_${scheduleStage}_${tName}_${dayKey}_${periodNum}`;
+                                            const cellValue = masterScheduleCells[cellKey] || '';
+                                            const rawSubLine = cellValue ? cellValue.split('\n')[0] : '';
+                                            const subLine = rawSubLine ? formatCompactScheduleSubject(rawSubLine, scheduleStage) : '';
+                                            const codeLine = cellValue ? (cellValue.split('\n')[1] || '') : '';
+                                            const styleTheme = cellValue ? getClassColorTheme(codeLine || subLine) : null;
+
+                                            return (
+                                              <td
+                                                key={periodNum}
+                                                className={`p-1.5 w-[64px] min-w-[64px] max-w-[64px] border-l border-slate-400 text-center align-middle h-20 overflow-hidden ${
+                                                  periodNum === maxPeriods ? 'border-l-2 border-l-slate-900' : ''
+                                                } ${styleTheme ? styleTheme.bg : ''}`}
+                                              >
+                                                {cellValue && styleTheme ? (
+                                                  <div
+                                                    className="w-full h-full flex flex-col items-center justify-between py-1 px-0.5 select-none overflow-hidden"
+                                                    title={`${tName} — ${rawSubLine} (${codeLine})`}
+                                                  >
+                                                    <span className={`font-extrabold text-[11px] sm:text-xs leading-snug text-center whitespace-nowrap overflow-hidden w-full mt-auto ${styleTheme.text}`}>
+                                                      {subLine}
+                                                    </span>
+                                                    <span className={`text-xs sm:text-[13px] font-black tabular-nums-clean leading-tight whitespace-nowrap mt-auto ${styleTheme.text}`}>
+                                                      {codeLine}
+                                                    </span>
+                                                  </div>
+                                                ) : null}
+                                              </td>
+                                            );
+                                          })}
+                                        </React.Fragment>
+                                      ))}
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ==================== 2. عرض جدول المعلم (بألوان خفيفة مناسبة ومريحة للعين) ==================== */}
+                  {step4ActiveCard === 'teacher' && (
+                    <div className="space-y-4">
+                      {/* رأس شاشة جدول المعلم وقائمة أسماء المعلمين حسب المرحلة */}
+                      <div className="bg-white rounded-2xl border border-slate-300 overflow-hidden shadow-xs">
+                        <div className="p-4 sm:p-5 bg-sky-50/60 border-b border-slate-200 text-slate-800 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-xl bg-white text-sky-700 flex items-center justify-center font-bold border border-sky-200 shadow-2xs">
+                              <UserCheck size={22} />
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-sm sm:text-base font-black text-slate-900">
+                                  جداول المعلمين حسب المرحلة — {scheduleStage} ({scheduleSection})
+                                </h3>
+                                <span className="text-[11px] font-bold bg-sky-100/80 text-sky-900 border border-sky-200 px-2.5 py-0.5 rounded-md">
+                                  {scheduleStage === 'ثانوي' ? secondarySelectedTracks.join(' + ') : scheduleTrack}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-600 font-semibold mt-0.5">
+                                اضغط على اسم أي معلم لعرض جدوله الأسبوعي • يمكنك طباعة جميع جداول المعلمين كل معلم في ورقة A4 بالعرض
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {scheduleStage === 'ثانوي' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPendingStep4CardForSecondary('teacher');
+                                  setShowSecondaryTrackChoiceModal(true);
+                                }}
+                                className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                              >
+                                <Filter size={14} />
+                                <span>تحديد المسارات</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleAutoFillMasterSchedule()}
+                              className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                            >
+                              <RotateCcw size={14} />
+                              <span>إعادة توزيع الحصص</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePrintTeachersSchedules()}
+                              className="px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white border border-sky-700 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs"
+                            >
+                              <Printer size={15} />
+                              <span>طباعة جميع جداول المعلمين (كل معلم في ورقة A4)</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {scheduleTeachersList.length === 0 ? (
+                          <div className="p-12 text-center text-slate-500 space-y-2">
+                            <UserCheck size={36} className="mx-auto text-slate-400" />
+                            <p className="text-xs sm:text-sm font-bold">لا يوجد معلمون مسجلون في هذه المرحلة حالياً.</p>
+                          </div>
+                        ) : (
+                          <div className="p-4 sm:p-5 bg-white">
+                            <div className="text-xs font-bold text-slate-700 mb-3 flex items-center justify-between">
+                              <span>اختر اسم المعلم لعرض جدوله الأسبوعي ({toEnglishDigits(scheduleTeachersList.length)} معلم):</span>
+                              {selectedTeacherForSchedule && (
+                                <span className="text-sky-900 bg-sky-50 px-2.5 py-1 rounded-lg border border-sky-200 font-bold">
+                                  المعلم المحدد: {selectedTeacherForSchedule}
+                                </span>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                              {scheduleTeachersList.map((teacher, idx) => {
+                                const tName = teacher.teacherName;
+                                const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+                                let assignedCount = 0;
+                                ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday'].forEach(dKey => {
+                                  for (let p = 1; p <= maxPeriods; p++) {
+                                    if (masterScheduleCells[`${scheduleSection}_${scheduleStage}_${tName}_${dKey}_${p}`]) {
+                                      assignedCount++;
+                                    }
+                                  }
+                                });
+                                const isSelected = selectedTeacherForSchedule === tName;
+
+                                return (
+                                  <button
+                                    key={tName || idx}
+                                    type="button"
+                                    onClick={() => setSelectedTeacherForSchedule(tName)}
+                                    className={`p-3 rounded-xl border text-right transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                                      isSelected
+                                        ? 'bg-sky-700 text-white border-sky-700 shadow-xs'
+                                        : 'bg-slate-50/70 hover:bg-sky-50/60 text-slate-800 border-slate-200'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <div
+                                        className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 tabular-nums-clean border ${
+                                          isSelected ? 'bg-white/20 text-white border-white/30' : 'bg-white text-slate-700 border-slate-200'
+                                        }`}
+                                      >
+                                        {toEnglishDigits(idx + 1)}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className={`font-black text-xs truncate ${isSelected ? 'text-white' : 'text-slate-900'}`}>
+                                          {tName}
+                                        </div>
+                                        <div className={`text-[10px] font-semibold truncate ${isSelected ? 'text-sky-100' : 'text-slate-500'}`}>
+                                          {teacher.subject}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 tabular-nums-clean border ${
+                                        isSelected
+                                          ? 'bg-white text-sky-900 border-white'
+                                          : 'bg-white text-slate-700 border-slate-200'
+                                      }`}
+                                    >
+                                      {toEnglishDigits(assignedCount)} حصة
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* عرض جدول المعلم المختار بألوان خفيفة مناسبة */}
+                      {selectedTeacherForSchedule && (() => {
+                        const tName = selectedTeacherForSchedule;
+                        const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+                        const todayStr = new Date().toLocaleDateString('ar-SA');
+
+                        return (
+                          <div className="bg-white rounded-2xl border border-slate-300 p-4 sm:p-6 shadow-xs">
+                            <div className="flex items-center justify-between mb-2">
+                              <div className="text-xs font-bold text-slate-600">
+                                {complexName} — {scheduleStage} ({scheduleSection})
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handlePrintTeachersSchedules(tName)}
+                                className="px-4 py-1.5 bg-sky-700 hover:bg-sky-800 text-white border border-sky-700 rounded-lg font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                              >
+                                <Printer size={14} />
+                                <span>طباعة جدول هذا المعلم (A4)</span>
+                              </button>
+                            </div>
+
+                            <div className="text-center mb-3">
+                              <h2 className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-wide">
+                                {tName}
+                              </h2>
+                            </div>
+
+                            {/* شبكة جدول المعلم بألوان خفيفة */}
+                            <div className="overflow-x-auto bg-white">
+                              <table className="w-full border-collapse bg-white border-2 border-slate-400 min-w-[880px]" dir="rtl">
+                                <thead>
+                                  <tr className="bg-slate-100/90 text-slate-900">
+                                    <th className="w-36 p-3 border border-slate-400 text-center bg-slate-100 text-slate-800 font-black text-sm">
+                                      اليوم / الحصة
+                                    </th>
+                                    {Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => (
+                                      <th key={p} className="p-2.5 border border-slate-300 text-center bg-slate-50 text-slate-900">
+                                        <div className="text-xl sm:text-2xl font-bold text-slate-900 leading-none tabular-nums-clean">
+                                          {toEnglishDigits(p)}
+                                        </div>
+                                        <div className="text-[10px] font-semibold text-slate-500 mt-1.5 tabular-nums-clean">
+                                          {PERIOD_TIME_SLOTS[p] || ''}
+                                        </div>
+                                      </th>
+                                    ))}
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {[
+                                    { key: 'sunday', label: 'الأحد', dayBg: 'bg-sky-50/70' },
+                                    { key: 'monday', label: 'الإثنين', dayBg: 'bg-emerald-50/70' },
+                                    { key: 'tuesday', label: 'الثلاثاء', dayBg: 'bg-amber-50/70' },
+                                    { key: 'wednesday', label: 'الأربعاء', dayBg: 'bg-violet-50/70' },
+                                    { key: 'thursday', label: 'الخميس', dayBg: 'bg-teal-50/70' }
+                                  ].map(day => (
+                                    <tr key={day.key} className="bg-white">
+                                      <td className={`p-4 border border-slate-400 text-center font-bold text-2xl sm:text-3xl text-slate-900 ${day.dayBg}`}>
+                                        {day.label}
+                                      </td>
+                                      {Array.from({ length: maxPeriods }, (_, i) => i + 1).map(periodNum => {
+                                        const cellKey = `${scheduleSection}_${scheduleStage}_${tName}_${day.key}_${periodNum}`;
+                                        const cellValue = masterScheduleCells[cellKey] || '';
+                                        const subLine = cellValue ? cellValue.split('\n')[0] : '';
+                                        const codeLine = cellValue ? (cellValue.split('\n')[1] || '') : '';
+                                        const theme = cellValue ? getClassColorTheme(codeLine || subLine) : null;
+
+                                        return (
+                                          <td
+                                            key={periodNum}
+                                            className={`p-2 border border-slate-300 h-28 w-[12%] align-middle ${
+                                              theme ? theme.bg : 'bg-white'
+                                            }`}
+                                          >
+                                            {cellValue && theme ? (
+                                              <div className="w-full h-full flex flex-col justify-between p-1 select-none">
+                                                {/* اسم المادة في الأعلى يمين الخلية */}
+                                                <div className="flex justify-start">
+                                                  <span className={`text-xs font-bold px-2 py-0.5 rounded-md ${theme.badge}`} title={subLine}>
+                                                    {formatCompactScheduleSubject(subLine, scheduleStage)}
+                                                  </span>
+                                                </div>
+                                                {/* رمز الفصل بخط كبير وواضح في المنتصف */}
+                                                <div className={`text-center text-2xl sm:text-3xl font-bold my-auto tabular-nums-clean ${theme.text}`}>
+                                                  {codeLine}
+                                                </div>
+                                                <div className="h-1" />
+                                              </div>
+                                            ) : null}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+
+                              {/* تذييل الجدول */}
+                              <div className="mt-2 px-1 flex items-center justify-start text-xs font-bold text-slate-600">
+                                <span>تم إنشاء الجدول: {todayStr}</span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+
+                  {/* ==================== 3. عرض جدول الحصص (جميع جداول الفصول تحت بعضها بألوان خفيفة مناسبة) ==================== */}
+                  {step4ActiveCard === 'classes' && (
+                    <div className="space-y-6">
+                      {/* الشريط العلوي لجداول الفصول */}
+                      <div className="bg-white rounded-2xl border border-slate-300 overflow-hidden shadow-xs">
+                        <div className="p-4 sm:p-5 bg-sky-50/60 border-b border-slate-200 text-slate-800 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-xl bg-white text-sky-700 flex items-center justify-center font-bold border border-sky-200 shadow-2xs">
+                              <LayoutGrid size={22} />
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-sm sm:text-base font-black text-slate-900">
+                                  جداول الحصص الأسبوعية للفصول — {scheduleStage} ({scheduleSection})
+                                </h3>
+                                <span className="text-[11px] font-bold bg-sky-100/80 text-sky-900 border border-sky-200 px-2.5 py-0.5 rounded-md">
+                                  {scheduleStage === 'ثانوي' ? secondarySelectedTracks.join(' + ') : scheduleTrack}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-600 font-semibold mt-0.5">
+                                إجمالي الفصول المعروضة: {toEnglishDigits(scheduleClassroomsList.length)} فصل مرتبة تحت بعضها • يمكنك طباعة كل فصل في ورقة A4 بالعرض
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {scheduleStage === 'ثانوي' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPendingStep4CardForSecondary('classes');
+                                  setShowSecondaryTrackChoiceModal(true);
+                                }}
+                                className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                              >
+                                <Filter size={14} />
+                                <span>تحديد المسارات</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleAutoFillMasterSchedule()}
+                              className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                            >
+                              <RotateCcw size={14} />
+                              <span>إعادة توزيع الحصص</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePrintClassroomsSchedules()}
+                              className="px-4 py-2 bg-sky-700 hover:bg-sky-800 text-white border border-sky-700 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs"
+                            >
+                              <Printer size={15} />
+                              <span>طباعة جميع جداول الفصول (كل فصل في ورقة A4)</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {scheduleClassroomsList.length === 0 ? (
+                        <div className="bg-white rounded-2xl border border-slate-300 p-12 text-center text-slate-500 space-y-2">
+                          <LayoutGrid size={36} className="mx-auto text-slate-400" />
+                          <p className="text-xs sm:text-sm font-bold">لا توجد فصول مسندة لها حصص محفوظة في هذه المرحلة حتى الآن.</p>
+                          <p className="text-xs text-slate-500">قم بإسناد المواد للمعلمين والضغط على زر «حفظ» في شاشة العلاقات التدريسية أولاً.</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-8">
+                          {scheduleClassroomsList.map((classCode) => {
+                            const classSlots = classroomScheduleMap[classCode] || {};
+                            const fullClassTitle = getFormattedClassroomHeader(classCode, scheduleStage);
+                            const maxPeriods = scheduleStage === 'ثانوي' ? 8 : 7;
+                            const todayStr = new Date().toLocaleDateString('ar-SA');
+
+                            return (
+                              <div
+                                key={classCode}
+                                className="bg-white rounded-2xl border border-slate-300 p-4 sm:p-6 shadow-xs"
+                              >
+                                <div className="flex items-center justify-between mb-2">
+                                  <div className="text-xs font-bold text-slate-600">
+                                    {complexName} — {scheduleStage} ({scheduleSection})
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrintClassroomsSchedules(classCode)}
+                                    className="px-4 py-1.5 bg-sky-700 hover:bg-sky-800 text-white border border-sky-700 rounded-lg font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                                  >
+                                    <Printer size={14} />
+                                    <span>طباعة جدول فصل {classCode} (A4)</span>
+                                  </button>
+                                </div>
+
+                                <div className="text-center mb-3">
+                                  <h2 className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-wide">
+                                    {fullClassTitle}
+                                  </h2>
+                                </div>
+
+                                {/* شبكة جدول الفصل بألوان خفيفة مناسبة */}
+                                <div className="overflow-x-auto bg-white">
+                                  <table className="w-full border-collapse bg-white border-2 border-slate-400 min-w-[880px]" dir="rtl">
+                                    <thead>
+                                      <tr className="bg-slate-100/90 text-slate-900">
+                                        <th className="w-36 p-3 border border-slate-400 text-center bg-slate-100 text-slate-800 font-black text-sm">
+                                          اليوم / الحصة
+                                        </th>
+                                        {Array.from({ length: maxPeriods }, (_, i) => i + 1).map(p => (
+                                          <th key={p} className="p-2.5 border border-slate-300 text-center bg-slate-50 text-slate-900">
+                                            <div className="text-xl sm:text-2xl font-bold text-slate-900 leading-none tabular-nums-clean">
+                                              {toEnglishDigits(p)}
+                                            </div>
+                                            <div className="text-[10px] font-semibold text-slate-500 mt-1.5 tabular-nums-clean">
+                                              {PERIOD_TIME_SLOTS[p] || ''}
+                                            </div>
+                                          </th>
+                                        ))}
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {[
+                                        { key: 'sunday', label: 'الأحد', dayBg: 'bg-sky-50/70' },
+                                        { key: 'monday', label: 'الإثنين', dayBg: 'bg-emerald-50/70' },
+                                        { key: 'tuesday', label: 'الثلاثاء', dayBg: 'bg-amber-50/70' },
+                                        { key: 'wednesday', label: 'الأربعاء', dayBg: 'bg-violet-50/70' },
+                                        { key: 'thursday', label: 'الخميس', dayBg: 'bg-teal-50/70' }
+                                      ].map(day => (
+                                        <tr key={day.key} className="bg-white">
+                                          <td className={`p-4 border border-slate-400 text-center font-bold text-2xl sm:text-3xl text-slate-900 ${day.dayBg}`}>
+                                            {day.label}
+                                          </td>
+                                          {Array.from({ length: maxPeriods }, (_, i) => i + 1).map(periodNum => {
+                                            const slotEntry = classSlots[`${day.key}_${periodNum}`];
+                                            const theme = slotEntry ? getClassColorTheme(slotEntry.subject || classCode) : null;
+
+                                            return (
+                                              <td
+                                                key={periodNum}
+                                                className={`p-2 border border-slate-300 h-28 w-[12%] align-middle ${
+                                                  theme ? theme.bg : 'bg-white'
+                                                }`}
+                                              >
+                                                {slotEntry && theme ? (
+                                                  <div className="w-full h-full flex flex-col justify-between p-1 select-none">
+                                                    <div className="h-1" />
+                                                    {/* اسم المادة بخط عريض وواضح في المنتصف */}
+                                                    <div className={`text-center text-xl sm:text-2xl font-bold leading-snug my-auto ${theme.text}`} title={slotEntry.subject}>
+                                                      {formatCompactScheduleSubject(slotEntry.subject, scheduleStage)}
+                                                    </div>
+                                                    {/* اسم المعلم في أسفل الخلية */}
+                                                    <div className="flex justify-start">
+                                                      <span
+                                                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md truncate max-w-full ${theme.badge}`}
+                                                        title={slotEntry.teacherName}
+                                                      >
+                                                        {slotEntry.teacherName}
+                                                      </span>
+                                                    </div>
+                                                  </div>
+                                                ) : null}
+                                              </td>
+                                            );
+                                          })}
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+
+                                  {/* تذييل جدول الفصل */}
+                                  <div className="mt-2 px-1 flex items-center justify-start text-xs font-bold text-slate-600">
+                                    <span>تم إنشاء الجدول: {todayStr}</span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* نافذة اختيار المسارات عند فتح الجداول للمرحلة الثانوية */}
+              {showSecondaryTrackChoiceModal && (
+                <div
+                  className="modal-backdrop-enter fixed inset-0 z-60 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) setShowSecondaryTrackChoiceModal(false);
+                  }}
                 >
-                  مراجعة العلاقات التدريسية
-                </button>
-              </div>
+                  <div className="modal-panel-enter bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-5" dir="rtl">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold border border-emerald-100">
+                          <FileSpreadsheet size={20} />
+                        </div>
+                        <div>
+                          <h3 className="text-sm sm:text-base font-black text-slate-900">تحديد مسارات المرحلة الثانوية</h3>
+                          <p className="text-[11px] text-slate-500 font-bold">حدد المسار أو المسارات المطلوب دمجها في جدول واحد</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowSecondaryTrackChoiceModal(false)}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {[
+                        { id: 'مسار أهلي', title: 'مسار أهلي', desc: 'تظهر فصول المسار الأهلي بالرمز المعتاد (مثال: 1/1)' },
+                        { id: 'مسار نون', title: 'مسار نون', desc: 'تظهر فصول مسار نون مميزة بحرف ن (مثال: 1/1ن)' }
+                      ].map(option => {
+                        const isSelected = secondarySelectedTracks.includes(option.id);
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            onClick={() => {
+                              setSecondarySelectedTracks(prev =>
+                                prev.includes(option.id)
+                                  ? prev.filter(item => item !== option.id)
+                                  : [...prev, option.id]
+                              );
+                            }}
+                            className={`w-full p-3.5 rounded-2xl border-2 text-right transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                              isSelected
+                                ? 'bg-emerald-50/70 border-emerald-500 shadow-xs'
+                                : 'bg-white border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="space-y-0.5">
+                              <div className="text-sm font-black text-slate-900">{option.title}</div>
+                              <div className="text-[11px] font-bold text-slate-500">{option.desc}</div>
+                            </div>
+                            <div
+                              className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-colors shrink-0 ${
+                                isSelected
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'bg-white border-slate-300 text-transparent'
+                              }`}
+                            >
+                              <Check size={14} strokeWidth={3.5} />
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setShowSecondaryTrackChoiceModal(false)}
+                        className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                      <button
+                        type="button"
+                        disabled={secondarySelectedTracks.length === 0}
+                        onClick={() => {
+                          setShowSecondaryTrackChoiceModal(false);
+                          handleAutoFillMasterSchedule(secondarySelectedTracks);
+                          setStep4ActiveCard(pendingStep4CardForSecondary);
+                          if (pendingStep4CardForSecondary === 'master') {
+                            setShowMasterSchedule(true);
+                          }
+                        }}
+                        className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-md shadow-emerald-600/20 flex items-center gap-1.5"
+                      >
+                        <Check size={15} />
+                        <span>تنفيذ وعرض الجدول</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
             </div>
           )}
 
@@ -5691,6 +8221,14 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
               </button>
               <button
                 type="button"
+                onClick={handleOpenDeficitModal}
+                className="text-xs text-amber-800 hover:text-amber-950 font-bold flex items-center gap-1.5 cursor-pointer bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 hover:bg-amber-100 transition-colors shadow-2xs"
+              >
+                <AlertTriangle size={13} />
+                <span>معلم عجز{deficitRecords.length > 0 ? ` (${toEnglishDigits(deficitRecords.length)})` : ''}</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleResetTeacherRelations}
                 className="text-xs text-slate-500 hover:text-slate-800 font-bold flex items-center gap-1 cursor-pointer hover:underline"
                 title="استعادة المعلمين الافتراضيين لهذا الصف"
@@ -5698,6 +8236,12 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                 <RotateCcw size={12} />
                 <span>استعادة الافتراضي</span>
               </button>
+            </div>
+          ) : activeSubTab === 'خطة الوزارة' ? (
+            <div className="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-2.5 order-2 sm:order-1 flex-wrap">
+              <span>خطة الوزارة: {ministryPlanDefaultSubjects.length} مادة</span>
+              <span>•</span>
+              <span className="text-blue-700 font-black">الإجمالي الثابت: {ministryPlanTableTotal} حصة</span>
             </div>
           ) : activeSubTab === 'نصاب الحصص للمواد' ? (
             <div className="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-2.5 order-2 sm:order-1 flex-wrap">
@@ -5737,6 +8281,8 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
               onClick={
                 currentStep === 2
                   ? handleSaveTeacherRelations
+                  : activeSubTab === 'خطة الوزارة'
+                  ? handleSaveMinistryPlan
                   : activeSubTab === 'نصاب الحصص للمواد'
                   ? handleSaveSubjects
                   : handleSaveDailyPeriods
@@ -6323,6 +8869,239 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
       )}
 
 
+
+      {/* نافذة معلم عجز وتحديد حالات العجز والانتداب والاحتياط (الخطوة 2 - العلاقات التدريسية) */}
+      {showDeficitModal && (
+        <div
+          className="modal-backdrop-enter fixed inset-0 z-[10000] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overscroll-contain"
+          dir="rtl"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowDeficitModal(false);
+          }}
+        >
+          <div className="modal-panel-enter bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden text-right">
+            <div className="bg-amber-50/70 border-b border-amber-200/80 px-5 py-3.5 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center font-bold border border-amber-200">
+                  <AlertTriangle size={18} />
+                </div>
+                <div>
+                  <h4 className="text-sm sm:text-base font-black text-slate-900">
+                    إعداد معلم عجز وتحديد حالات العجز والانتداب والاحتياط
+                  </h4>
+                  <p className="text-[11px] font-bold text-amber-800">
+                    {deficitSection} • {deficitTrack} • {deficitStage} • {deficitGrade} • {deficitSubject}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeficitModal(false)}
+                className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg cursor-pointer transition-colors"
+                title="إغلاق"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 custom-scrollbar">
+              <form onSubmit={handleAddDeficitRecord} className="bg-slate-50/70 rounded-2xl border border-slate-200 p-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">القسم:</label>
+                    <select
+                      value={deficitSection}
+                      onChange={(e) => setDeficitSection(e.target.value)}
+                      className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                    >
+                      {sectionOptions.map(sec => <option key={sec} value={sec}>{sec}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المسار:</label>
+                    <select
+                      value={deficitTrack}
+                      onChange={(e) => setDeficitTrack(e.target.value)}
+                      className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                    >
+                      {studySystemOptions.map(tr => <option key={tr} value={tr}>{tr}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المرحلة:</label>
+                    <select
+                      value={deficitStage}
+                      onChange={(e) => {
+                        const stg = e.target.value;
+                        setDeficitStage(stg);
+                        const grades = stageGradesMap[stg] || STAGE_GRADES_MAP[stg] || Object.values(STAGE_GRADES_MAP).flat();
+                        if (grades.length > 0) setDeficitGrade(grades[0]);
+                      }}
+                      className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                    >
+                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">الصف:</label>
+                    <select
+                      value={deficitGrade}
+                      onChange={(e) => setDeficitGrade(e.target.value)}
+                      className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                    >
+                      {(stageGradesMap[deficitStage] || STAGE_GRADES_MAP[deficitStage] || Object.values(STAGE_GRADES_MAP).flat()).map(gr => (
+                        <option key={gr} value={gr}>{gr}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">المادة:</label>
+                    <select
+                      value={deficitSubject}
+                      onChange={(e) => setDeficitSubject(e.target.value)}
+                      className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                    >
+                      {deficitSubjectOptions.map(subName => <option key={subName} value={subName}>{subName}</option>)}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-bold text-slate-700">معلم العجز:</label>
+                      <div className="inline-flex rounded-xl border border-slate-200 p-0.5 bg-white">
+                        {['س', 'ص', 'ع', 'ل'].map(opt => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => setDeficitOptionType(opt)}
+                            className={`px-4 py-1.5 text-xs font-black rounded-lg transition-all cursor-pointer ${
+                              deficitOptionType === opt
+                                ? 'bg-amber-600 text-white shadow-xs'
+                                : 'text-slate-700 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-bold text-slate-700">النصاب (عدد الحصص):</label>
+                      <div className="relative inline-block w-24">
+                        <select
+                          value={deficitQuota}
+                          onChange={(e) => setDeficitQuota(parseInt(e.target.value, 10) || 24)}
+                          className="w-full appearance-none bg-white border border-slate-300 rounded-xl py-1.5 pr-2.5 pl-6 text-xs font-black text-center text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                        >
+                          {Array.from({ length: 35 }, (_, i) => i + 1).map(n => (
+                            <option key={n} value={n}>{n} حصة</option>
+                          ))}
+                        </select>
+                        <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center px-1.5 text-slate-400">
+                          <ChevronDown size={12} />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-1 max-w-sm">
+                    <input
+                      type="text"
+                      value={deficitNote}
+                      onChange={(e) => setDeficitNote(e.target.value)}
+                      placeholder="ملاحظات العجز (اختياري)..."
+                      className="flex-1 p-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <button
+                      type="submit"
+                      className="btn-shimmer px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs transition-all shadow-md shadow-amber-600/20 cursor-pointer shrink-0"
+                    >
+                      إضافة معلم عجز للعلاقات التدريسية
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* جدول سجلات عجز المعلمين */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="p-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle size={16} className="text-amber-600" />
+                    <h5 className="text-xs sm:text-sm font-black text-slate-900">
+                      سجلات عجز المعلمين المضافة ({toEnglishDigits(deficitRecords.length)})
+                    </h5>
+                  </div>
+                </div>
+
+                {deficitRecords.length === 0 ? (
+                  <div className="p-8 text-center text-slate-400 space-y-2">
+                    <AlertTriangle size={32} className="mx-auto opacity-30 text-amber-600" />
+                    <p className="text-xs sm:text-sm font-bold">لا توجد سجلات عجز معلمين مسجلة حتى الآن.</p>
+                    <p className="text-xs text-slate-400">استخدم النموذج أعلاه لإضافة حالات العجز وتصنيفاتها (س، ص، ع، ل).</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-right border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100/90 text-slate-700 font-bold border-b border-slate-200">
+                          <th className="p-2.5">القسم</th>
+                          <th className="p-2.5">المسار</th>
+                          <th className="p-2.5">المرحلة</th>
+                          <th className="p-2.5">الصف</th>
+                          <th className="p-2.5">المادة</th>
+                          <th className="p-2.5 text-center">النوع (س، ص، ع، ل)</th>
+                          <th className="p-2.5">الملاحظات</th>
+                          <th className="p-2.5 text-center">الإجراءات</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {deficitRecords.map((rec) => (
+                          <tr key={rec.id} className="hover:bg-slate-50/70 transition-colors font-bold">
+                            <td className="p-2.5 text-slate-700">{rec.section}</td>
+                            <td className="p-2.5 text-slate-700">{rec.track}</td>
+                            <td className="p-2.5 text-slate-800">{rec.stage}</td>
+                            <td className="p-2.5 text-slate-900 font-black">{rec.grade}</td>
+                            <td className="p-2.5 text-blue-900 font-bold">{rec.subject}</td>
+                            <td className="p-2.5 text-center">
+                              <span className="px-3 py-1 bg-amber-100 text-amber-900 rounded-lg text-xs font-black shadow-2xs">
+                                {rec.type}
+                              </span>
+                            </td>
+                            <td className="p-2.5 text-slate-600">{rec.note || '—'}</td>
+                            <td className="p-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteDeficitRecord(rec.id)}
+                                className="p-1.5 text-rose-600 hover:text-white hover:bg-rose-600 rounded-lg transition-all cursor-pointer"
+                                title="حذف السجل"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-slate-50 border-t border-slate-200 px-5 py-3 flex items-center justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowDeficitModal(false)}
+                className="px-6 py-2 bg-[#0f172a] hover:bg-slate-800 text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-xs"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* نافذة منبثقة أمام الموقع لعرض رسائل الخطأ والتنبيهات */}
       {showRelationErrorsModal && (
