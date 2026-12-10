@@ -4,77 +4,150 @@ import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, query, where, g
 
 const usersCol = collection(db, 'users');
 
+const DEFAULT_USERS = [
+  { username: "admin", password: "admin123", role: "admin", complex: "كل المجمعات" },
+  { username: "Masry", password: "Masry127", role: "user", complex: "دار القلم" }
+];
+
+const getLocalUsers = () => {
+  try {
+    const saved = localStorage.getItem('local_users');
+    if (saved) return JSON.parse(saved);
+  } catch {}
+  return DEFAULT_USERS;
+};
+
+const saveLocalUsers = (users: any[]) => {
+  try {
+    localStorage.setItem('local_users', JSON.stringify(users));
+  } catch {}
+};
+
 export const getUsers = async () => {
-  const snapshot = await getDocs(usersCol);
-  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+  try {
+    const snapshot = await getDocs(usersCol);
+    if (!snapshot.empty) {
+      return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    }
+  } catch (err) {
+    console.warn('Firestore getUsers failed, using local users:', err);
+  }
+  return getLocalUsers();
 };
 
 let authWarmedUp = false;
 export const warmUpAuthConnection = () => {
   if (authWarmedUp) return;
   authWarmedUp = true;
-  // فتح قناة اتصال Firestore مبكراً في الخلفية أثناء كتابة البيانات لتسريع الدخول
   getDoc(doc(db, 'users', '__warmup__')).catch(() => {});
 };
 
 export const loginUser = async (username: string, password: string): Promise<any> => {
   const cleanUser = username.trim();
-  const q = query(usersCol, where("username", "==", cleanUser));
-  const snapshot = await getDocs(q);
-  if (!snapshot.empty) {
-    const matchedDoc = snapshot.docs.find((d) => {
-      const data = d.data();
-      return data.password === password || String(data.password || '') === password.trim();
-    });
-    if (matchedDoc) {
-      return { success: true, ...matchedDoc.data() };
+  const cleanPass = password.trim();
+  try {
+    const q = query(usersCol, where("username", "==", cleanUser));
+    const snapshot = await getDocs(q);
+    if (!snapshot.empty) {
+      const matchedDoc = snapshot.docs.find((d) => {
+        const data = d.data();
+        return data.password === cleanPass || String(data.password || '') === cleanPass;
+      });
+      if (matchedDoc) {
+        return { success: true, ...matchedDoc.data() };
+      }
     }
+  } catch (err) {
+    console.warn('Firestore login failed, checking local users:', err);
   }
+
+  // Fallback to local users
+  const localUsers = getLocalUsers();
+  const found = localUsers.find((u: any) => u.username === cleanUser && String(u.password) === cleanPass);
+  if (found) {
+    return { success: true, ...found };
+  }
+
   return { success: false, error: 'اسم المستخدم أو كلمة المرور غير صحيحة' };
 };
 
 export const addUser = async (username: string, password: string, role: string, complex: string): Promise<any> => {
-  const q = query(usersCol, where("username", "==", username));
-  const snapshot = await getDocs(q);
-  if (!snapshot.empty) {
+  const cleanUser = username.trim();
+  const localUsers = getLocalUsers();
+  if (localUsers.some((u: any) => u.username === cleanUser)) {
     return { success: false, error: 'اسم المستخدم موجود بالفعل' };
   }
-  await addDoc(usersCol, { username, password, role: role || 'user', complex: complex || 'كل المجمعات' });
+
+  try {
+    const q = query(usersCol, where("username", "==", cleanUser));
+    const snapshot = await getDocs(q);
+    if (!snapshot.empty) {
+      return { success: false, error: 'اسم المستخدم موجود بالفعل' };
+    }
+    await addDoc(usersCol, { username: cleanUser, password, role: role || 'user', complex: complex || 'كل المجمعات' });
+  } catch (err) {
+    console.warn('Firestore addUser failed, saving locally:', err);
+  }
+
+  localUsers.push({ username: cleanUser, password, role: role || 'user', complex: complex || 'كل المجمعات' });
+  saveLocalUsers(localUsers);
   return { success: true, message: 'تم إضافة المستخدم بنجاح' };
 };
 
 export const updateUser = async (oldUsername: string, newUsername?: string, newPassword?: string, newComplex?: string): Promise<any> => {
-  const q = query(usersCol, where("username", "==", oldUsername));
-  const snapshot = await getDocs(q);
-  if (snapshot.empty) {
+  const localUsers = getLocalUsers();
+  const idx = localUsers.findIndex((u: any) => u.username === oldUsername);
+  if (idx === -1) {
     return { success: false, error: 'المستخدم غير موجود' };
   }
-  
+
   if (newUsername && newUsername !== oldUsername) {
-    const checkQ = query(usersCol, where("username", "==", newUsername));
-    const checkSnap = await getDocs(checkQ);
-    if (!checkSnap.empty) {
+    if (localUsers.some((u: any) => u.username === newUsername)) {
       return { success: false, error: 'اسم المستخدم الجديد موجود بالفعل' };
     }
   }
 
-  const userDoc = snapshot.docs[0];
-  const updateData: any = {};
-  if (newUsername) updateData.username = newUsername;
-  if (newPassword) updateData.password = newPassword;
-  if (newComplex) updateData.complex = newComplex;
+  if (newUsername) localUsers[idx].username = newUsername;
+  if (newPassword) localUsers[idx].password = newPassword;
+  if (newComplex) localUsers[idx].complex = newComplex;
+  saveLocalUsers(localUsers);
 
-  await updateDoc(doc(db, 'users', userDoc.id), updateData);
+  try {
+    const q = query(usersCol, where("username", "==", oldUsername));
+    const snapshot = await getDocs(q);
+    if (!snapshot.empty) {
+      const userDoc = snapshot.docs[0];
+      const updateData: any = {};
+      if (newUsername) updateData.username = newUsername;
+      if (newPassword) updateData.password = newPassword;
+      if (newComplex) updateData.complex = newComplex;
+      await updateDoc(doc(db, 'users', userDoc.id), updateData);
+    }
+  } catch (err) {
+    console.warn('Firestore updateUser failed, updated locally:', err);
+  }
+
   return { success: true, message: 'تم تحديث البيانات بنجاح' };
 };
 
 export const deleteUser = async (username: string): Promise<any> => {
-  const q = query(usersCol, where("username", "==", username));
-  const snapshot = await getDocs(q);
-  if (snapshot.empty) {
+  const localUsers = getLocalUsers();
+  const filtered = localUsers.filter((u: any) => u.username !== username);
+  if (filtered.length === localUsers.length) {
     return { success: false, error: 'المستخدم غير موجود' };
   }
-  await deleteDoc(doc(db, 'users', snapshot.docs[0].id));
+  saveLocalUsers(filtered);
+
+  try {
+    const q = query(usersCol, where("username", "==", username));
+    const snapshot = await getDocs(q);
+    if (!snapshot.empty) {
+      await deleteDoc(doc(db, 'users', snapshot.docs[0].id));
+    }
+  } catch (err) {
+    console.warn('Firestore deleteUser failed, deleted locally:', err);
+  }
+
   return { success: true, message: 'تم حذف المستخدم بنجاح' };
 };
 

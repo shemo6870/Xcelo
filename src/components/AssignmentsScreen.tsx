@@ -18,6 +18,7 @@ import {
   DEFAULT_SPECIAL_ED_TRACKS,
   DEFAULT_UNIFIED_SECTIONS,
   DEFAULT_TRACKS,
+  filterStagesBySection,
   saveSyncedTeacherQuotaLocal
 } from '../lib/customOptions';
 import { 
@@ -1924,27 +1925,33 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     setMinistryPlanRecords(prev => prev.filter(item => item.id !== id));
   };
 
-  // حالات أوقات الفسح
+  // حالات أوقات الفسح (حسب المرحلة وليس الصف، وفي مرحلة الابتدائي: فسحة صفوف أولية وفسحة صفوف عليا)
   const [recessSection, setRecessSection] = useState<string>('بنين');
   const [recessTrack, setRecessTrack] = useState<string>('مسار أهلي');
   const [recessStage, setRecessStage] = useState<string>('ابتدائي');
-  const [recessGrade, setRecessGrade] = useState<string>('الأول الابتدائي');
+
+  useEffect(() => {
+    const validStages = filterStagesBySection(stageOptions, recessSection);
+    if (validStages.length > 0 && !validStages.includes(recessStage)) {
+      setRecessStage(validStages.includes('ابتدائي') ? 'ابتدائي' : validStages[0]);
+    }
+  }, [recessSection, stageOptions, recessStage]);
 
   const recessStorageKey = `recess_times_${complexName}_${academicYear}`;
+  const DEFAULT_RECESS_TIMES: Record<string, { from: string; to: string; enabled: boolean }> = {
+    'فسحة صفوف أولية': { from: '09:30', to: '09:50', enabled: true },
+    'فسحة صفوف عليا': { from: '10:15', to: '10:35', enabled: true },
+    'فسحة أولى': { from: '09:30', to: '09:50', enabled: true },
+    'فسحة ثانية': { from: '11:20', to: '11:40', enabled: true },
+    'فسحة ثالثة': { from: '13:00', to: '13:15', enabled: false }
+  };
+
   const [recessTimesData, setRecessTimesData] = useState<Record<string, { from: string; to: string; enabled: boolean }>>(() => {
     try {
       const saved = localStorage.getItem(recessStorageKey);
-      return saved ? JSON.parse(saved) : {
-        'فسحة أولى': { from: '09:30', to: '09:50', enabled: true },
-        'فسحة ثانية': { from: '11:20', to: '11:40', enabled: true },
-        'فسحة ثالثة': { from: '13:00', to: '13:15', enabled: false }
-      };
+      return saved ? { ...DEFAULT_RECESS_TIMES, ...JSON.parse(saved) } : DEFAULT_RECESS_TIMES;
     } catch {
-      return {
-        'فسحة أولى': { from: '09:30', to: '09:50', enabled: true },
-        'فسحة ثانية': { from: '11:20', to: '11:40', enabled: true },
-        'فسحة ثالثة': { from: '13:00', to: '13:15', enabled: false }
-      };
+      return DEFAULT_RECESS_TIMES;
     }
   });
 
@@ -1956,21 +1963,37 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     }
   }, [recessTimesData, recessStorageKey]);
 
+  const getRecessScopedKey = (recessName: string) =>
+    `${recessSection}__${recessTrack}__${recessStage}__${recessName}`;
+
+  const getRecessEntry = (recessName: string) => {
+    const scopedKey = getRecessScopedKey(recessName);
+    return (
+      recessTimesData[scopedKey] ||
+      recessTimesData[recessName] ||
+      DEFAULT_RECESS_TIMES[recessName] || { from: '09:30', to: '09:50', enabled: true }
+    );
+  };
+
   const toggleRecessEnabled = (recessName: string) => {
+    const scopedKey = getRecessScopedKey(recessName);
+    const current = getRecessEntry(recessName);
     setRecessTimesData(prev => ({
       ...prev,
-      [recessName]: {
-        ...(prev[recessName] || { from: '', to: '', enabled: true }),
-        enabled: !(prev[recessName]?.enabled ?? true)
+      [scopedKey]: {
+        ...current,
+        enabled: !(current.enabled ?? true)
       }
     }));
   };
 
   const updateRecessTime = (recessName: string, field: 'from' | 'to', value: string) => {
+    const scopedKey = getRecessScopedKey(recessName);
+    const current = getRecessEntry(recessName);
     setRecessTimesData(prev => ({
       ...prev,
-      [recessName]: {
-        ...(prev[recessName] || { from: '', to: '', enabled: true }),
+      [scopedKey]: {
+        ...current,
         [field]: value
       }
     }));
@@ -5286,7 +5309,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                         onChange={(e) => setMinistryPlanStage(e.target.value)}
                         className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                       >
-                        {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                        {filterStagesBySection(stageOptions, ministryPlanSection).map(st => <option key={st} value={st}>{st}</option>)}
                       </select>
                     </div>
 
@@ -5556,13 +5579,13 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     accentColor="indigo"
                   />
 
-                  {/* 3. المرحلة (تمهيدي، ابتدائي، متوسط، ثانوي) */}
+                  {/* 3. المرحلة (بدون تمهيدي لقسم البنين) */}
                   <ManagedSelectField
                     label="المرحلة"
                     required
                     value={selectedStage}
                     onChange={(val) => handleStageChange(val)}
-                    options={stageOptions}
+                    options={filterStagesBySection(stageOptions, selectedRelationSection)}
                     onManageOptions={() => openOptionManager('stage', 'المرحلة الدراسية', stageOptions, 'emerald')}
                     isAdmin={isAdmin}
                     accentColor="emerald"
@@ -5927,7 +5950,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     required
                     value={selectedDailyStage}
                     onChange={(val) => handleDailyStageChange(val)}
-                    options={stageOptions}
+                    options={filterStagesBySection(stageOptions, selectedRelationSection)}
                     onManageOptions={() => openOptionManager('stage', 'المرحلة الدراسية', stageOptions, 'emerald')}
                     isAdmin={isAdmin}
                     accentColor="emerald"
@@ -6133,7 +6156,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     required
                     value={selectedStage}
                     onChange={(val) => handleStageChange(val)}
-                    options={stageOptions}
+                    options={filterStagesBySection(stageOptions, selectedRelationSection)}
                     onManageOptions={() => openOptionManager('stage', 'المرحلة الدراسية', stageOptions, 'emerald')}
                     isAdmin={isAdmin}
                     accentColor="emerald"
@@ -6653,7 +6676,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       onChange={(e) => setGroupStage(e.target.value)}
                       className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                     >
-                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                      {filterStagesBySection(stageOptions, groupSection).map(st => <option key={st} value={st}>{st}</option>)}
                     </select>
                   </div>
 
@@ -6775,7 +6798,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
           )}
 
           {/* ======================================================== */}
-          {/* تبويب: "أوقات الفسح" */}
+          {/* تبويب: "أوقات الفسح" (حسب المرحلة وليس الصف، وفي مرحلة الابتدائي: فسحة صفوف أولية وفسحة صفوف عليا) */}
           {/* ======================================================== */}
           {currentStep === 1 && activeSubTab === 'أوقات الفسح' && (
             <div key="panel_step1_recess" className="step-panel-enter space-y-4">
@@ -6783,14 +6806,18 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                   <div className="flex items-center gap-2 text-slate-900 font-black text-sm">
                     <Clock size={18} className="text-blue-600" />
-                    <span>تحديد أوقات الفسح (الفسحة الأولى، الثانية، الثالثة)</span>
+                    <span>
+                      {normalizeArabic(recessStage).includes('ابتدا')
+                        ? 'تحديد أوقات الفسح لمرحلة الابتدائي (فسحة صفوف أولية، فسحة صفوف عليا)'
+                        : 'تحديد أوقات الفسح حسب المرحلة (الفسحة الأولى، الثانية، الثالثة)'}
+                    </span>
                   </div>
                   <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
-                    {recessSection} • {recessTrack} • {recessStage} • {recessGrade}
+                    {recessSection} • {recessTrack} • {recessStage}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">القسم:</label>
                     <select
@@ -6815,86 +6842,80 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                     <label className="block text-xs font-bold text-slate-700 mb-1">المرحلة:</label>
                     <select
                       value={recessStage}
-                      onChange={(e) => {
-                        const stg = e.target.value;
-                        setRecessStage(stg);
-                        const grades = STAGE_GRADES_MAP[stg] || ['الصف الأول'];
-                        setRecessGrade(grades[0]);
-                      }}
+                      onChange={(e) => setRecessStage(e.target.value)}
                       className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                     >
-                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">الصف:</label>
-                    <select
-                      value={recessGrade}
-                      onChange={(e) => setRecessGrade(e.target.value)}
-                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                    >
-                      {(STAGE_GRADES_MAP[recessStage] || [recessGrade]).map(gr => <option key={gr} value={gr}>{gr}</option>)}
+                      {filterStagesBySection(stageOptions, recessSection).map(st => <option key={st} value={st}>{st}</option>)}
                     </select>
                   </div>
                 </div>
               </div>
 
-              {/* بطاقات أوقات الفسح الثلاث */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {['فسحة أولى', 'فسحة ثانية', 'فسحة ثالثة'].map((recessName, rIdx) => {
-                  const currentData = recessTimesData[recessName] || { from: '', to: '', enabled: true };
-                  const isEnabled = currentData.enabled !== false;
-                  return (
-                    <div key={recessName} className={`pro-surface-card card-sheen-hover bg-white rounded-2xl border p-4 sm:p-5 shadow-xs space-y-3 transition-all ${isEnabled ? 'border-slate-200' : 'border-slate-200/60 opacity-65 bg-slate-50/70'}`}>
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                        <div className="flex items-center gap-2">
-                          <div className="w-7 h-7 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center font-bold text-xs shadow-2xs tabular-nums-clean">
-                            {toEnglishDigits(rIdx + 1)}
+              {/* بطاقات أوقات الفسح حسب المرحلة (في الابتدائي: فسحة صفوف أولية وفسحة صفوف عليا) */}
+              {(() => {
+                const isPrimaryRecess = normalizeArabic(recessStage).includes('ابتدا');
+                const recessListForStage = isPrimaryRecess
+                  ? ['فسحة صفوف أولية', 'فسحة صفوف عليا']
+                  : ['فسحة أولى', 'فسحة ثانية', 'فسحة ثالثة'];
+
+                return (
+                  <div className={`grid grid-cols-1 ${isPrimaryRecess ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-4`}>
+                    {recessListForStage.map((recessName, rIdx) => {
+                      const currentData = getRecessEntry(recessName);
+                      const isEnabled = currentData.enabled !== false;
+                      return (
+                        <div key={recessName} className={`pro-surface-card card-sheen-hover bg-white rounded-2xl border p-4 sm:p-5 shadow-xs space-y-3 transition-all ${isEnabled ? 'border-slate-200' : 'border-slate-200/60 opacity-65 bg-slate-50/70'}`}>
+                          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                            <div className="flex items-center gap-2">
+                              <div className="w-7 h-7 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center font-bold text-xs shadow-2xs tabular-nums-clean">
+                                {toEnglishDigits(rIdx + 1)}
+                              </div>
+                              <h3 className="text-sm font-black text-slate-900">{recessName}</h3>
+                            </div>
+
+                            {/* زر تفعيل أو إيقاف الفسحة */}
+                            <button
+                              type="button"
+                              onClick={() => toggleRecessEnabled(recessName)}
+                              className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                                isEnabled
+                                  ? 'bg-emerald-600 text-white shadow-2xs'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {isEnabled ? <Check size={12} /> : <X size={12} />}
+                              <span>{isEnabled ? 'مفعلة' : 'معطلة'}</span>
+                            </button>
                           </div>
-                          <h3 className="text-sm font-black text-slate-900">{recessName}</h3>
-                        </div>
 
-                        {/* زر تفعيل أو إيقاف الفسحة */}
-                        <button
-                          type="button"
-                          onClick={() => toggleRecessEnabled(recessName)}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                            isEnabled
-                              ? 'bg-emerald-600 text-white shadow-2xs'
-                              : 'bg-slate-200 text-slate-600'
-                          }`}
-                        >
-                          {isEnabled ? <Check size={12} /> : <X size={12} />}
-                          <span>{isEnabled ? 'مفعلة' : 'معطلة'}</span>
-                        </button>
-                      </div>
-
-                      <div className={`grid grid-cols-2 gap-2.5 transition-opacity ${isEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-1">من الساعة:</label>
-                          <input
-                            type="time"
-                            value={currentData.from}
-                            disabled={!isEnabled}
-                            onChange={(e) => updateRecessTime(recessName, 'from', e.target.value)}
-                            className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-xs sm:text-sm text-slate-900 text-center focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums-clean"
-                          />
+                          <div className={`grid grid-cols-2 gap-2.5 transition-opacity ${isEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-600 mb-1">من الساعة:</label>
+                              <input
+                                type="time"
+                                value={currentData.from}
+                                disabled={!isEnabled}
+                                onChange={(e) => updateRecessTime(recessName, 'from', e.target.value)}
+                                className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-xs sm:text-sm text-slate-900 text-center focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums-clean"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-600 mb-1">إلى الساعة:</label>
+                              <input
+                                type="time"
+                                value={currentData.to}
+                                disabled={!isEnabled}
+                                onChange={(e) => updateRecessTime(recessName, 'to', e.target.value)}
+                                className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-xs sm:text-sm text-slate-900 text-center focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums-clean"
+                              />
+                            </div>
+                          </div>
                         </div>
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-1">إلى الساعة:</label>
-                          <input
-                            type="time"
-                            value={currentData.to}
-                            disabled={!isEnabled}
-                            onChange={(e) => updateRecessTime(recessName, 'to', e.target.value)}
-                            className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-xs sm:text-sm text-slate-900 text-center focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums-clean"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -6982,7 +7003,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       onChange={(e) => setSubjectBookingStage(e.target.value)}
                       className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500 cursor-pointer"
                     >
-                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                      {filterStagesBySection(stageOptions, subjectBookingSection).map(st => <option key={st} value={st}>{st}</option>)}
                     </select>
                   </div>
 
@@ -7156,7 +7177,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       }}
                       className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                     >
-                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                      {filterStagesBySection(stageOptions, teacherBookingSection).map(st => <option key={st} value={st}>{st}</option>)}
                     </select>
                   </div>
 
@@ -7324,7 +7345,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       onChange={(e) => setScheduleStage(e.target.value)}
                       className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
                     >
-                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                      {filterStagesBySection(stageOptions, scheduleSection).map(st => <option key={st} value={st}>{st}</option>)}
                     </select>
                   </div>
                 </div>
@@ -8939,7 +8960,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
                       }}
                       className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
                     >
-                      {stageOptions.map(st => <option key={st} value={st}>{st}</option>)}
+                      {filterStagesBySection(stageOptions, deficitSection).map(st => <option key={st} value={st}>{st}</option>)}
                     </select>
                   </div>
                   <div>

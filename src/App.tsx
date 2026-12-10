@@ -46,6 +46,18 @@ const ClassroomSpacesScreen = lazy(() =>
 const FinancialCustodyScreen = lazy(() =>
   import('./components/FinancialCustodyScreen').then((m) => ({ default: m.FinancialCustodyScreen }))
 );
+const AbsenceLogScreen = lazy(() =>
+  import('./components/AbsenceLogScreen').then((m) => ({ default: m.AbsenceLogScreen }))
+);
+const QudratTahsiliScreen = lazy(() =>
+  import('./components/QudratTahsiliScreen').then((m) => ({ default: m.QudratTahsiliScreen }))
+);
+const NafesScreen = lazy(() =>
+  import('./components/NafesScreen').then((m) => ({ default: m.NafesScreen }))
+);
+const ExternalEvaluationScreen = lazy(() =>
+  import('./components/ExternalEvaluationScreen').then((m) => ({ default: m.ExternalEvaluationScreen }))
+);
 import { 
   Save, Calendar, Building2, UserSquare2, 
   Building, GraduationCap, Users, Briefcase, UserCog, HeartHandshake, FileText,
@@ -641,6 +653,10 @@ function App() {
   const [showActivityForm, setShowActivityForm] = useState(false);
   const [showClassroomSpacesForm, setShowClassroomSpacesForm] = useState(false);
   const [showFinancialCustodyForm, setShowFinancialCustodyForm] = useState(false);
+  const [showAbsenceLogForm, setShowAbsenceLogForm] = useState(false);
+  const [showQudratTahsiliForm, setShowQudratTahsiliForm] = useState(false);
+  const [showNafesForm, setShowNafesForm] = useState(false);
+  const [showExternalEvalForm, setShowExternalEvalForm] = useState(false);
   const [showPendingTransfersModal, setShowPendingTransfersModal] = useState(false);
   const [pendingTransfers, setPendingTransfers] = useState<TransferRequestRecord[]>([]);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -656,6 +672,10 @@ function App() {
     showActivityForm ||
     showClassroomSpacesForm ||
     showFinancialCustodyForm ||
+    showAbsenceLogForm ||
+    showQudratTahsiliForm ||
+    showNafesForm ||
+    showExternalEvalForm ||
     showPendingTransfersModal ||
     activeSheet
   );
@@ -1162,8 +1182,9 @@ function App() {
       return;
     }
 
-    // إخفاء أي بيانات قديمة لمساحات الفصول وفتح شاشة بطاقة مساحات الفصول والمرافق الجديدة مباشرة
+    // إخفاء أي بيانات قديمة لمساحات الفصول وفتح شاشة بطاقة المرافق الجديدة مباشرة
     if (
+      title === 'المرافق' ||
       title === 'مساحات الفصول' ||
       title === 'مساحة الفصول' ||
       title === 'بطاقة مساحات الفصول' ||
@@ -1196,6 +1217,71 @@ function App() {
       setShowActivityForm(false);
       setShowClassroomSpacesForm(false);
       setShowFinancialCustodyForm(true);
+      return;
+    }
+
+    // إخفاء أي بيانات قديمة للقدرات والتحصيلي وفتح شاشة بطاقة قدرات وتحصيلي الجديدة مباشرة
+    if (
+      title === 'قدرات وتحصيلي' ||
+      title === 'بطاقة قدرات وتحصيلي' ||
+      title === 'ترتيب القدرات والتحصيلي' ||
+      sheetName === 'القدرات والتحصيلي'
+    ) {
+      setActiveSheet(null);
+      setShowTeacherForm(false);
+      setShowAdminForm(false);
+      setShowSupportForm(false);
+      setShowClassStatsForm(false);
+      setShowAssignmentsForm(false);
+      setShowActivityForm(false);
+      setShowClassroomSpacesForm(false);
+      setShowFinancialCustodyForm(false);
+      setShowAbsenceLogForm(false);
+      setShowQudratTahsiliForm(true);
+      return;
+    }
+
+    // إخفاء أي بيانات قديمة لنافس وفتح شاشة بطاقة نافس الجديدة مباشرة
+    if (
+      title === 'نافس' ||
+      title === 'بطاقة نافس' ||
+      sheetName === 'نافس'
+    ) {
+      setActiveSheet(null);
+      setShowTeacherForm(false);
+      setShowAdminForm(false);
+      setShowSupportForm(false);
+      setShowClassStatsForm(false);
+      setShowAssignmentsForm(false);
+      setShowActivityForm(false);
+      setShowClassroomSpacesForm(false);
+      setShowFinancialCustodyForm(false);
+      setShowAbsenceLogForm(false);
+      setShowQudratTahsiliForm(false);
+      setShowExternalEvalForm(false);
+      setShowNafesForm(true);
+      return;
+    }
+
+    // إخفاء أي بيانات قديمة للتقويم الخارجي وفتح شاشة بطاقة تقويم خارجي الجديدة مباشرة
+    if (
+      title === 'تقويم خارجي' ||
+      title === 'بطاقة تقويم خارجي' ||
+      sheetName === 'تقويم خارجي'
+    ) {
+      setActiveSheet(null);
+      setShowTeacherForm(false);
+      setShowAdminForm(false);
+      setShowSupportForm(false);
+      setShowClassStatsForm(false);
+      setShowAssignmentsForm(false);
+      setShowActivityForm(false);
+      setShowClassroomSpacesForm(false);
+      setShowFinancialCustodyForm(false);
+      setShowAbsenceLogForm(false);
+      setShowQudratTahsiliForm(false);
+      setShowNafesForm(false);
+      setShowExternalEvalForm(true);
       return;
     }
 
@@ -3256,6 +3342,7 @@ function App() {
         { name: 'الخدمات المساندة', sheetName: 'الخدمات المساندة' },
         { name: 'إحصاء الفصول والطلاب', sheetName: 'إحصاء الطلاب' },
         { name: 'إحصاء التخصصات', sheetName: 'إحصاء التخصصات' },
+        { name: 'المرافق', sheetName: 'مساحات الفصول' },
         { name: 'مساحات الفصول', sheetName: 'مساحات الفصول' },
         { name: 'الطاقة الاستيعابية', sheetName: 'الطاقة الاستيعابية' },
         { name: 'الإحصاء العام للمجمع', sheetName: 'الإحصاء العام للمجمع' },
@@ -3275,6 +3362,7 @@ function App() {
         { name: 'تحصيلي', sheetName: 'القدرات والتحصيلي' },
         { name: 'الجميع', sheetName: 'القدرات والتحصيلي' },
         { name: 'نافس', sheetName: 'نافس' },
+        { name: 'سجل الغياب', sheetName: 'سجل الغياب' },
         { name: 'تقارير المبنى', sheetName: 'تقارير المبنى' },
         { name: 'الرخصة المهنية', sheetName: 'الرخصة المهنية' },
         { name: 'الطلاب والفصول', sheetName: 'إحصاء الطلاب' },
@@ -3327,13 +3415,14 @@ function App() {
     { name: 'بيانات الكادر التعليمي', sheetName: 'المعلمين', icon: GraduationCap },
     { name: 'الخدمات المساندة', sheetName: 'الخدمات المساندة', icon: HeartHandshake },
     { name: 'إحصاء الفصول والطلاب', sheetName: 'إحصاء الطلاب', icon: BarChart },
-    { name: 'مساحات الفصول', sheetName: 'مساحات الفصول', icon: Maximize },
+    { name: 'المرافق', sheetName: 'مساحات الفصول', icon: Maximize },
     { name: 'العهدة المالية', sheetName: 'العهدة المالية', icon: Wallet },
     { name: 'النشاط', sheetName: 'نشاط بنين ف٢', icon: Gamepad2 },
     { name: 'تقويم خارجي', sheetName: 'تقويم خارجي', icon: Award },
     { name: 'الاسنادات', sheetName: 'الاسنادات', icon: Users },
     { name: 'قدرات وتحصيلي', sheetName: 'القدرات والتحصيلي', icon: TrendingUp },
     { name: 'نافس', sheetName: 'نافس', icon: Activity },
+    { name: 'سجل الغياب', sheetName: 'سجل الغياب', icon: Calendar },
   ];
 
   const blueCards = [
@@ -5733,17 +5822,17 @@ function App() {
 
       <div className="w-full space-y-5 md:space-y-6 flex-1 flex flex-col relative z-10">
         
-        {/* الترويسة العلوية: اللوجو وسطر العام الدراسي في اليمين، وأزرار التحكم في اليسار */}
+        {/* الترويسة العلوية الممتدة بعرض الشاشة بالكامل في صف واحد: اللوجو والعام الدراسي واسم المجمع والطلبات المعلقة وتسجيل الخروج */}
         <motion.header 
           initial={{ opacity: 0, y: -14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.42, ease: smoothEase }}
-          className="relative w-full flex flex-wrap items-center justify-between gap-3"
+          className="relative w-full glass-surface-strong pro-surface-card px-3 md:px-5 py-2.5 md:py-3 rounded-2xl shadow-md border border-blue-200/90 flex flex-row flex-nowrap items-center justify-between gap-2 md:gap-3 overflow-x-auto custom-scrollbar"
         >
-          {/* الجانب العلوي الأيمن: اللوجو المصغر + سطر العام الدراسي والمجمع المصغر */}
-          <div className="flex flex-wrap items-center gap-2.5 glass-surface-strong pro-surface-card px-3 py-2 rounded-2xl shadow-sm border border-blue-100/90">
-            {/* اللوجو المصغر */}
-            <div className="flex items-center justify-center bg-white/80 border border-blue-100 rounded-xl px-2.5 py-1 shadow-2xs">
+          {/* الجانب الأيمن في نفس السطر: اللوجو + العام الدراسي + اسم المجمع + OK */}
+          <div className="flex flex-row flex-nowrap items-center gap-2 md:gap-3 shrink-0">
+            {/* اللوجو */}
+            <div className="flex items-center justify-center bg-white/95 border border-blue-200/80 rounded-xl px-2.5 py-1.5 shadow-xs shrink-0">
               <img 
                 src={
                   savedData?.complex && savedData.complex !== 'كل المجمعات'
@@ -5753,18 +5842,18 @@ function App() {
                       : (COMPLEX_LOGOS[user?.complex || ''] || '/1000099845-removebg-preview.png')
                 }
                 alt={savedData?.complex || user?.complex || 'التنمية المتكاملة'} 
-                className="h-9 sm:h-11 w-auto object-contain flex-shrink-0" 
+                className="h-12 sm:h-14 md:h-16 w-auto object-contain shrink-0" 
               />
             </div>
 
-            {/* العام الدراسي المصغر */}
-            <div className="flex items-center gap-1.5 bg-slate-50/90 border border-slate-200/90 rounded-xl px-2.5 py-1.5">
-              <Calendar size={14} className="text-blue-600 shrink-0" />
-              <span className="text-xs font-bold text-blue-900 whitespace-nowrap">العام الدراسي:</span>
+            {/* العام الدراسي */}
+            <div className="flex items-center gap-1.5 bg-slate-50/95 border border-slate-200 rounded-xl px-3 py-2 shadow-2xs shrink-0">
+              <Calendar size={16} className="text-blue-600 shrink-0" />
+              <span className="text-xs md:text-sm font-extrabold text-blue-900 whitespace-nowrap">العام الدراسي:</span>
               <select 
                 value={academicYear}
                 onChange={(e) => setAcademicYear(e.target.value)}
-                className="bg-transparent text-xs font-bold text-slate-700 outline-none cursor-pointer"
+                className="bg-transparent text-xs md:text-sm font-extrabold text-slate-800 outline-none cursor-pointer"
               >
                 <option value="2024/2025">2024/2025</option>
                 <option value="2025/2026">2025/2026</option>
@@ -5775,27 +5864,27 @@ function App() {
               </select>
             </div>
 
-            {/* اختيار اسم المجمع المصغر */}
-            <div className="flex items-center gap-1.5 bg-slate-50/90 border border-slate-200/90 rounded-xl px-2.5 py-1.5">
-              <Building2 size={14} className="text-blue-600 shrink-0" />
-              <span className="text-xs font-bold text-blue-900 whitespace-nowrap">المجمع:</span>
+            {/* اختيار اسم المجمع */}
+            <div className="flex items-center gap-1.5 bg-slate-50/95 border border-slate-200 rounded-xl px-3 py-2 shadow-2xs shrink-0">
+              <Building2 size={16} className="text-blue-600 shrink-0" />
+              <span className="text-xs md:text-sm font-extrabold text-blue-900 whitespace-nowrap">اسم المجمع:</span>
               <select 
                 value={complexName}
                 onChange={(e) => setComplexName(e.target.value)}
                 disabled={user.role !== 'admin'}
-                className={`bg-transparent text-xs font-bold text-slate-700 outline-none max-w-[150px] sm:max-w-[200px] truncate ${user.role !== 'admin' ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
+                className={`bg-transparent text-xs md:text-sm font-extrabold text-slate-800 outline-none max-w-[140px] sm:max-w-[180px] md:max-w-[210px] truncate ${user.role !== 'admin' ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {user.role === 'admin' && <option value="كل المجمعات">كل المجمعات</option>}
                 {COMPLEXES_LIST.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
             </div>
 
-            {/* زر الحفظ المصغر */}
+            {/* زر الحفظ */}
             <motion.button 
               whileHover={{ scale: 1.03 }}
               whileTap={{ scale: 0.96 }}
               onClick={handleSave}
-              className="btn-shimmer flex items-center justify-center px-3.5 py-1.5 bg-gradient-to-l from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer"
+              className="btn-shimmer flex items-center justify-center px-4 py-2 bg-gradient-to-l from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs md:text-sm font-extrabold rounded-xl transition-all shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
             >
               OK
             </motion.button>
@@ -5849,39 +5938,39 @@ function App() {
                     showToast("حدث خطأ أثناء التصدير.", 'error');
                   }
                 }}
-                className="btn-shimmer flex items-center justify-center gap-1.5 px-3 py-1.5 bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-xl transition-all shadow-xs active:scale-95 cursor-pointer"
+                className="btn-shimmer flex items-center justify-center gap-1.5 px-3.5 py-2 bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs md:text-sm font-bold rounded-xl transition-all shadow-xs active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
               >
-                <Save size={14} />
+                <Save size={15} />
                 تصدير إكسيل
               </button>
             )}
           </div>
 
-          {/* الجانب العلوي الأيسر: أزرار المستخدم */}
-          <div className="flex items-center flex-wrap gap-2">
+          {/* الجانب الأيسر في نفس السطر: إدارة المستخدمين + الطلبات المعلقة + تسجيل الخروج */}
+          <div className="flex flex-row flex-nowrap items-center gap-2 shrink-0">
             {user.role === 'admin' && (
               <motion.button 
                 whileHover={{ y: -2, scale: 1.02 }}
                 whileTap={{ scale: 0.96 }}
                 onClick={() => setShowSettings(true)}
-                className="glass-surface border border-blue-200/90 hover:bg-blue-50/95 hover:border-blue-300 text-blue-700 px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm hover:shadow-md hover:shadow-blue-500/10 transition-all font-bold text-sm cursor-pointer"
+                className="bg-blue-50/90 border border-blue-200 hover:bg-blue-100/95 hover:border-blue-300 text-blue-700 px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-2xs transition-all font-bold text-xs md:text-sm cursor-pointer shrink-0 whitespace-nowrap"
               >
-                <UserCog size={18} />
+                <UserCog size={16} />
                 إدارة المستخدمين
               </motion.button>
             )}
 
-            {/* أيقونة طلبات معلقة بجوار تسجيل الخروج */}
+            {/* أيقونة طلبات معلقة بجوار تسجيل الخروج في نفس السطر */}
             <motion.button 
               whileHover={{ y: -2, scale: 1.02 }}
               whileTap={{ scale: 0.96 }}
               type="button"
               onClick={() => setShowPendingTransfersModal(true)}
-              className="group relative glass-surface border border-amber-300/90 hover:bg-amber-50/95 hover:border-amber-400 text-amber-900 px-3.5 py-2.5 rounded-xl flex items-center gap-2 shadow-sm hover:shadow-md hover:shadow-amber-500/15 transition-all font-bold text-sm cursor-pointer"
+              className="group relative bg-amber-50/90 border border-amber-300 hover:bg-amber-100/95 hover:border-amber-400 text-amber-900 px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-2xs transition-all font-bold text-xs md:text-sm cursor-pointer shrink-0 whitespace-nowrap"
               title="الطلبات المعلقة لنقل الموظفين"
             >
               <div className="relative">
-                <Bell size={18} className="text-amber-600 transition-transform duration-200 group-hover:rotate-12" />
+                <Bell size={16} className="text-amber-600 transition-transform duration-200 group-hover:rotate-12" />
                 {pendingTransfers.length > 0 && (
                   <span className="absolute -top-1.5 -right-1.5 w-2.5 h-2.5 bg-rose-500 rounded-full border-2 border-white" />
                 )}
@@ -5910,9 +5999,13 @@ function App() {
                 setShowActivityForm(false);
                 setShowClassroomSpacesForm(false);
                 setShowFinancialCustodyForm(false);
+                setShowAbsenceLogForm(false);
+                setShowQudratTahsiliForm(false);
+                setShowNafesForm(false);
+                setShowExternalEvalForm(false);
                 setShowPendingTransfersModal(false);
               }}
-              className="glass-surface border border-red-200/90 hover:bg-red-50/95 hover:border-red-300 text-red-600 px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm hover:shadow-md hover:shadow-red-500/10 transition-all font-bold text-sm cursor-pointer"
+              className="bg-red-50/90 border border-red-200 hover:bg-red-100/95 hover:border-red-300 text-red-600 px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-2xs transition-all font-bold text-xs md:text-sm cursor-pointer shrink-0 whitespace-nowrap"
             >
               تسجيل الخروج
             </motion.button>
@@ -5931,11 +6024,12 @@ function App() {
             >
               {/* عرض الفئات والبطاقات لكافة المجمعات */}
               <>
-                {/* أزرار اختيار الفئة (بيانات أو تقارير) */}
+                {/* أزرار اختيار الفئة (إدخال بيانات أو تقارير) */}
                   <div className="flex flex-row justify-center gap-4 md:gap-6 mb-8 w-full max-w-2xl mx-auto">
                     {(['بيانات', 'تقارير'] as const).map((category) => {
                       const isActive = selectedCategory === category;
                       const IconComp = category === 'بيانات' ? LayoutGrid : PieChart;
+                      const categoryLabel = category === 'بيانات' ? 'إدخال بيانات' : 'تقارير';
                       return (
                         <motion.button
                           key={category}
@@ -5966,7 +6060,7 @@ function App() {
                           >
                             <IconComp size={34} />
                           </motion.div>
-                          <span className="relative z-10">{category}</span>
+                          <span className="relative z-10">{categoryLabel}</span>
                           <span
                             aria-hidden="true"
                             className={`pointer-events-none absolute bottom-0 inset-x-6 h-[3px] rounded-full origin-center transition-transform duration-300 ${
@@ -5992,7 +6086,7 @@ function App() {
                       >
                         <input
                           type="text"
-                          placeholder={`ابحث في ${selectedCategory === 'بيانات' ? 'بطاقات البيانات' : 'التقارير'}...`}
+                          placeholder={`ابحث في ${selectedCategory === 'بيانات' ? 'بطاقات إدخال البيانات' : 'التقارير'}...`}
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
                           className="w-full px-5 py-4 pl-12 rounded-2xl border-2 border-slate-200/90 glass-surface-strong text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/15 shadow-sm transition-all duration-200 text-right font-medium"
@@ -6009,7 +6103,7 @@ function App() {
                         transition={{ duration: 0.22, ease: smoothEase }}
                         className="text-center py-6 px-4 text-slate-600 font-medium glass-surface rounded-2xl border border-blue-200/70 max-w-xl mx-auto mb-8 shadow-xs"
                       >
-                        <p className="text-base md:text-lg">اضغط على زر <span className="font-bold text-blue-700">«بيانات»</span> أو <span className="font-bold text-blue-700">«تقارير»</span> لعرض البطاقات</p>
+                        <p className="text-base md:text-lg">اضغط على زر <span className="font-bold text-blue-700">«إدخال بيانات»</span> أو <span className="font-bold text-blue-700">«تقارير»</span> لعرض البطاقات</p>
                       </motion.div>
                     )}
                   </AnimatePresence>
@@ -6077,6 +6171,7 @@ function App() {
                                   setShowClassroomSpacesForm(false);
                                   setShowActivityForm(true);
                                 } else if (
+                                  card.name === 'المرافق' ||
                                   card.name === 'مساحات الفصول' ||
                                   card.name === 'مساحة الفصول' ||
                                   card.name === 'بطاقة مساحات الفصول' ||
@@ -6104,7 +6199,78 @@ function App() {
                                   setShowAssignmentsForm(false);
                                   setShowActivityForm(false);
                                   setShowClassroomSpacesForm(false);
+                                  setShowAbsenceLogForm(false);
                                   setShowFinancialCustodyForm(true);
+                                } else if (
+                                  card.name === 'سجل الغياب' ||
+                                  card.name === 'بطاقة سجل الغياب' ||
+                                  card.sheetName === 'سجل الغياب'
+                                ) {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(false);
+                                  setShowAdminForm(false);
+                                  setShowSupportForm(false);
+                                  setShowClassStatsForm(false);
+                                  setShowAssignmentsForm(false);
+                                  setShowActivityForm(false);
+                                  setShowClassroomSpacesForm(false);
+                                  setShowFinancialCustodyForm(false);
+                                  setShowQudratTahsiliForm(false);
+                                  setShowAbsenceLogForm(true);
+                                } else if (
+                                  card.name === 'قدرات وتحصيلي' ||
+                                  card.name === 'بطاقة قدرات وتحصيلي' ||
+                                  card.sheetName === 'القدرات والتحصيلي'
+                                ) {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(false);
+                                  setShowAdminForm(false);
+                                  setShowSupportForm(false);
+                                  setShowClassStatsForm(false);
+                                  setShowAssignmentsForm(false);
+                                  setShowActivityForm(false);
+                                  setShowClassroomSpacesForm(false);
+                                  setShowFinancialCustodyForm(false);
+                                  setShowAbsenceLogForm(false);
+                                  setShowNafesForm(false);
+                                  setShowExternalEvalForm(false);
+                                  setShowQudratTahsiliForm(true);
+                                } else if (
+                                  card.name === 'نافس' ||
+                                  card.name === 'بطاقة نافس' ||
+                                  card.sheetName === 'نافس'
+                                ) {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(false);
+                                  setShowAdminForm(false);
+                                  setShowSupportForm(false);
+                                  setShowClassStatsForm(false);
+                                  setShowAssignmentsForm(false);
+                                  setShowActivityForm(false);
+                                  setShowClassroomSpacesForm(false);
+                                  setShowFinancialCustodyForm(false);
+                                  setShowAbsenceLogForm(false);
+                                  setShowQudratTahsiliForm(false);
+                                  setShowExternalEvalForm(false);
+                                  setShowNafesForm(true);
+                                } else if (
+                                  card.name === 'تقويم خارجي' ||
+                                  card.name === 'بطاقة تقويم خارجي' ||
+                                  card.sheetName === 'تقويم خارجي'
+                                ) {
+                                  setActiveSheet(null);
+                                  setShowTeacherForm(false);
+                                  setShowAdminForm(false);
+                                  setShowSupportForm(false);
+                                  setShowClassStatsForm(false);
+                                  setShowAssignmentsForm(false);
+                                  setShowActivityForm(false);
+                                  setShowClassroomSpacesForm(false);
+                                  setShowFinancialCustodyForm(false);
+                                  setShowAbsenceLogForm(false);
+                                  setShowQudratTahsiliForm(false);
+                                  setShowNafesForm(false);
+                                  setShowExternalEvalForm(true);
                                 } else {
                                   loadSheetData(card.name, card.sheetName);
                                 }
@@ -6338,6 +6504,50 @@ function App() {
               <FinancialCustodyScreen
                 key={`custody_${activeAcademicYear}_${user?.complex || complexName}`}
                 onBack={() => setShowFinancialCustodyForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
+
+            {/* شاشة بطاقة سجل الغياب */}
+            {showAbsenceLogForm && (
+              <AbsenceLogScreen
+                key={`absence_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowAbsenceLogForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
+
+            {/* شاشة بطاقة قدرات وتحصيلي */}
+            {showQudratTahsiliForm && (
+              <QudratTahsiliScreen
+                key={`qudrat_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowQudratTahsiliForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
+
+            {/* شاشة بطاقة نافس */}
+            {showNafesForm && (
+              <NafesScreen
+                key={`nafes_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowNafesForm(false)}
+                academicYear={activeAcademicYear}
+                complexName={user?.complex || complexName}
+                isAdmin={user?.role === 'admin'}
+              />
+            )}
+
+            {/* شاشة بطاقة تقويم خارجي */}
+            {showExternalEvalForm && (
+              <ExternalEvaluationScreen
+                key={`exteval_${activeAcademicYear}_${user?.complex || complexName}`}
+                onBack={() => setShowExternalEvalForm(false)}
                 academicYear={activeAcademicYear}
                 complexName={user?.complex || complexName}
                 isAdmin={user?.role === 'admin'}

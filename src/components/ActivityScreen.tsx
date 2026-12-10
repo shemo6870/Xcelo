@@ -30,6 +30,7 @@ import {
   DEFAULT_TRACKS,
   DEFAULT_STUDENT_SECTIONS,
   DEFAULT_UNIFIED_STAGES,
+  filterStagesBySection,
   loadCustomOptions,
   saveCustomOptions,
   fetchCustomOptionsFromFirestore
@@ -375,9 +376,18 @@ export const ActivityScreen: React.FC<ActivityScreenProps> = ({
   const [section, setSection] = useState<string>(() =>
     sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين')
   );
-  const [stage, setStage] = useState<string>(() =>
-    stageOptions.includes('ابتدائي') ? 'ابتدائي' : (stageOptions[0] || 'ابتدائي')
+  const visibleStageOptions = useMemo(
+    () => filterStagesBySection(stageOptions, section),
+    [stageOptions, section]
   );
+  const [stage, setStage] = useState<string>(() =>
+    visibleStageOptions.includes('ابتدائي') ? 'ابتدائي' : (visibleStageOptions[0] || 'ابتدائي')
+  );
+  useEffect(() => {
+    if (visibleStageOptions.length > 0 && !visibleStageOptions.includes(stage)) {
+      setStage(visibleStageOptions.includes('ابتدائي') ? 'ابتدائي' : visibleStageOptions[0]);
+    }
+  }, [visibleStageOptions, stage]);
   const [selectedProgram, setSelectedProgram] = useState<string>(() => ACTIVITY_PROGRAM_OPTIONS[0]);
 
   const [managingField, setManagingField] = useState<'track' | 'section' | 'stage' | 'program' | null>(null);
@@ -925,12 +935,12 @@ export const ActivityScreen: React.FC<ActivityScreenProps> = ({
                   onManageClick={() => setManagingField('section')}
                 />
 
-                {/* 3. المرحلة */}
+                {/* 3. المرحلة (بدون تمهيدي عند اختيار قسم بنين) */}
                 <ManagedSelectField
                   label="المرحلة"
                   value={stage}
                   onChange={setStage}
-                  options={stageOptions}
+                  options={visibleStageOptions}
                   isAdmin={isAdmin}
                   onManageClick={() => setManagingField('stage')}
                 />

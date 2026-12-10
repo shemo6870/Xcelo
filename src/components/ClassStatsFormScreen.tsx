@@ -29,6 +29,7 @@ import {
   DEFAULT_SECONDARY_GRADES,
   DEFAULT_SECONDARY_TRACKS,
   DEFAULT_CLASS_COUNTS,
+  filterStagesBySection,
   loadCustomOptions,
   saveCustomOptions,
   fetchCustomOptionsFromFirestore
@@ -106,9 +107,16 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين')
   );
   
-  const currentStageOptions = stageOptions;
+  const currentStageOptions = useMemo(
+    () => filterStagesBySection(stageOptions, section),
+    [stageOptions, section]
+  );
 
-  const [stage, setStage] = useState<string>(() => stageOptions[0] || 'تمهيدي');
+  const [stage, setStage] = useState<string>(() => {
+    const initSec = sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين');
+    const filtered = filterStagesBySection(stageOptions, initSec);
+    return filtered.includes('ابتدائي') ? 'ابتدائي' : (filtered[0] || 'ابتدائي');
+  });
 
   const getGradesForStageName = (stg: string): string[] => {
     if (stg === 'تمهيدي' || stg.includes('تمهيدي')) return DEFAULT_KG_GRADES;
@@ -123,7 +131,21 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     return getGradesForStageName(stage);
   }, [stage]);
 
-  const [grade, setGrade] = useState<string>(() => getGradesForStageName(stageOptions[0] || 'تمهيدي')[0] || 'KG1');
+  const [grade, setGrade] = useState<string>(() => {
+    const initSec = sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين');
+    const filtered = filterStagesBySection(stageOptions, initSec);
+    const initStg = filtered.includes('ابتدائي') ? 'ابتدائي' : (filtered[0] || 'ابتدائي');
+    return getGradesForStageName(initStg)[0] || 'أول ابتدائي';
+  });
+
+  useEffect(() => {
+    if (currentStageOptions.length > 0 && !currentStageOptions.includes(stage)) {
+      const nextStg = currentStageOptions.includes('ابتدائي') ? 'ابتدائي' : currentStageOptions[0];
+      setStage(nextStg);
+      const nextGrades = getGradesForStageName(nextStg);
+      setGrade(nextGrades[0] || DEFAULT_PRIMARY_GRADES[0]);
+    }
+  }, [currentStageOptions, stage]);
 
   // عدد الفصول (1 إلى 10)
   const [classCount, setClassCount] = useState<string>('1');

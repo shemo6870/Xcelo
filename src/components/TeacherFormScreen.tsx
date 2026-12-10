@@ -34,6 +34,7 @@ import {
   DEFAULT_LICENSES,
   DEFAULT_CLASSERA_LEVELS,
   DEFAULT_BANKS,
+  filterStagesBySection,
   loadCustomOptions,
   saveCustomOptions,
   fetchCustomOptionsFromFirestore,
@@ -151,7 +152,18 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
   const [nationality, setNationality] = useState(nationalityOptions[0] || 'سعودي');
   const [section, setSection] = useState(() => sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين'));
   const [track, setTrack] = useState(trackOptions[0] || 'مسار أهلي');
-  const [stage, setStage] = useState(stageOptions[0] || 'تمهيدي');
+  const visibleStageOptions = filterStagesBySection(stageOptions, section);
+  const [stage, setStage] = useState(() => {
+    const initSec = sectionOptions.includes('بنين') ? 'بنين' : (sectionOptions[0] || 'بنين');
+    const filtered = filterStagesBySection(stageOptions, initSec);
+    return filtered.includes('ابتدائي') ? 'ابتدائي' : (filtered[0] || 'ابتدائي');
+  });
+
+  useEffect(() => {
+    if (visibleStageOptions.length > 0 && !visibleStageOptions.includes(stage)) {
+      setStage(visibleStageOptions.includes('ابتدائي') ? 'ابتدائي' : visibleStageOptions[0]);
+    }
+  }, [section, stageOptions, stage]);
   const [jobTitle, setJobTitle] = useState(jobOptions[0] || 'معلم');
   const [nationalId, setNationalId] = useState('');
   const [phone, setPhone] = useState('');
@@ -1061,13 +1073,13 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
                 accentColor="blue"
               />
 
-              {/* 6. المرحلة (تحت القسم مباشرة مع إمكانية إدارة الخيارات للأدمن) */}
+              {/* 6. المرحلة (تحت القسم مباشرة مع إمكانية إدارة الخيارات للأدمن، وبدون تمهيدي لقسم البنين) */}
               <ManagedSelectField
                 label="المرحلة"
                 icon={<BookOpen size={13} className="text-blue-600" />}
                 value={stage}
                 onChange={setStage}
-                options={stageOptions}
+                options={visibleStageOptions}
                 onManageOptions={() => openOptionManager('stage', 'المرحلة', stageOptions, 'blue')}
                 isAdmin={isAdmin}
                 accentColor="blue"

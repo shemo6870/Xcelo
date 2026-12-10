@@ -12,6 +12,7 @@ import {
   Hash,
   Ruler,
   Armchair,
+  Droplets,
   FileText,
   Filter,
   Edit2,
@@ -25,6 +26,7 @@ import {
   DEFAULT_TRACKS,
   DEFAULT_STUDENT_SECTIONS,
   DEFAULT_UNIFIED_STAGES,
+  filterStagesBySection,
   loadCustomOptions,
   saveCustomOptions,
   fetchCustomOptionsFromFirestore
@@ -58,6 +60,8 @@ export const DEFAULT_FACILITY_TYPE_OPTIONS = [
   'مكتب موجه طلابي',
   'مسبح',
   'مسرح',
+  'قاعة الاجتماعات',
+  'دورة المياه',
   'مكتب منسق خدمات مسانده',
   'دوره مياه',
   'مكتب مدير مجمع',
@@ -90,6 +94,7 @@ export interface ClassroomSpaceItem {
   roomLength: string;
   roomWidth: string;
   chairsCount: string;
+  stallsCount?: string; // عدد العيون لدورة المياه
   status: FacilityStatusType;
   createdAt: string;
 }
@@ -107,9 +112,37 @@ export const isClassroomFacility = (facilityType: string): boolean => {
   return norm === 'فصل' || norm.startsWith('فصل ');
 };
 
-export const isTheaterFacility = (facilityType: string): boolean => {
+// المسرح وقاعة الاجتماعات يعطيان خيار عدد الكراسي
+export const isChairsFacility = (facilityType: string): boolean => {
   const norm = normalizeArabic(facilityType || '');
-  return norm === 'مسرح' || norm.includes('مسرح');
+  return norm.includes('مسرح') || norm.includes('اجتماعات');
+};
+
+// دورة المياه تعطي خيار عدد العيون
+export const isRestroomFacility = (facilityType: string): boolean => {
+  const norm = normalizeArabic(facilityType || '');
+  return norm.includes('مياه') || norm.includes('حمام');
+};
+
+const ensureRequiredFacilities = (opts: string[]): string[] => {
+  const result = [...opts];
+  const hasMeetingHall = result.some(
+    (item) => normalizeArabic(item) === normalizeArabic('قاعة الاجتماعات')
+  );
+  if (!hasMeetingHall) {
+    result.push('قاعة الاجتماعات');
+  }
+  const hasRestroom = result.some(
+    (item) =>
+      normalizeArabic(item) === normalizeArabic('دورة المياه') ||
+      normalizeArabic(item) === normalizeArabic('دوره مياه')
+  );
+  if (!hasRestroom) {
+    result.push('دورة المياه');
+  } else if (!result.includes('دورة المياه')) {
+    result.push('دورة المياه');
+  }
+  return result;
 };
 
 export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
@@ -131,7 +164,9 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
     loadCustomOptions('custom_stages_v2', DEFAULT_UNIFIED_STAGES)
   );
   const [facilityTypeOptions, setFacilityTypeOptions] = useState<string[]>(() =>
-    loadCustomOptions('custom_facility_types_v1', DEFAULT_FACILITY_TYPE_OPTIONS)
+    ensureRequiredFacilities(
+      loadCustomOptions('custom_facility_types_v1', DEFAULT_FACILITY_TYPE_OPTIONS)
+    )
   );
 
   useEffect(() => {
@@ -139,7 +174,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
     fetchCustomOptionsFromFirestore('custom_sections_v2', DEFAULT_STUDENT_SECTIONS).then(setSectionOptions);
     fetchCustomOptionsFromFirestore('custom_stages_v2', DEFAULT_UNIFIED_STAGES).then(setStageOptions);
     fetchCustomOptionsFromFirestore('custom_facility_types_v1', DEFAULT_FACILITY_TYPE_OPTIONS).then(
-      setFacilityTypeOptions
+      (opts) => setFacilityTypeOptions(ensureRequiredFacilities(opts))
     );
   }, []);
 
@@ -148,9 +183,27 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
   const [section, setSection] = useState<string>(() =>
     sectionOptions.includes('بنين') ? 'بنين' : sectionOptions[0] || 'بنين'
   );
-  const [stage, setStage] = useState<string>(() =>
-    stageOptions.includes('ابتدائي') ? 'ابتدائي' : stageOptions[0] || 'ابتدائي'
+
+  // عند اختيار القسم بنين لا تظهر في اختيارات المرحلة التمهيدي
+  const visibleStageOptions = useMemo(
+    () => filterStagesBySection(stageOptions, section),
+    [stageOptions, section]
   );
+
+  const [stage, setStage] = useState<string>(() =>
+    visibleStageOptions.includes('ابتدائي')
+      ? 'ابتدائي'
+      : visibleStageOptions[0] || 'ابتدائي'
+  );
+
+  useEffect(() => {
+    if (visibleStageOptions.length > 0 && !visibleStageOptions.includes(stage)) {
+      setStage(
+        visibleStageOptions.includes('ابتدائي') ? 'ابتدائي' : visibleStageOptions[0]
+      );
+    }
+  }, [visibleStageOptions, stage]);
+
   const [floor, setFloor] = useState<string>('الأرضي');
   const [codeLetter, setCodeLetter] = useState<string>('G');
   const [codeNumber, setCodeNumber] = useState<string>('');
@@ -158,6 +211,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
   const [roomLength, setRoomLength] = useState<string>('');
   const [roomWidth, setRoomWidth] = useState<string>('');
   const [chairsCount, setChairsCount] = useState<string>('');
+  const [stallsCount, setStallsCount] = useState<string>('');
   const [status, setStatus] = useState<FacilityStatusType>('متاح');
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -224,7 +278,8 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                 (it.codeNumber || '').trim() !== '' ||
                 (it.roomLength || '').trim() !== '' ||
                 (it.roomWidth || '').trim() !== '' ||
-                (it.chairsCount || '').trim() !== '';
+                (it.chairsCount || '').trim() !== '' ||
+                (it.stallsCount || '').trim() !== '';
               if (hasData) {
                 migrated.push({
                   id: it.id || `space_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -240,6 +295,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                   roomLength: it.roomLength || '',
                   roomWidth: it.roomWidth || '',
                   chairsCount: it.chairsCount || '',
+                  stallsCount: it.stallsCount || '',
                   status: it.status || 'متاح',
                   createdAt: it.createdAt || new Date().toISOString()
                 });
@@ -289,7 +345,8 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
   };
 
   const isClassroom = isClassroomFacility(facilityType);
-  const isTheater = isTheaterFacility(facilityType);
+  const isChairs = isChairsFacility(facilityType);
+  const isRestroom = isRestroomFacility(facilityType);
   const currentArea = calculateArea(roomLength, roomWidth);
 
   // حفظ المرفق الحالي (إضافة جديد أو تحديث موجود)
@@ -307,7 +364,8 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
       facilityType,
       roomLength: isClassroom ? toEnglishDigits(roomLength.trim()) : '',
       roomWidth: isClassroom ? toEnglishDigits(roomWidth.trim()) : '',
-      chairsCount: isTheater ? toEnglishDigits(chairsCount.trim()) : '',
+      chairsCount: isChairs ? toEnglishDigits(chairsCount.trim()) : '',
+      stallsCount: isRestroom ? toEnglishDigits(stallsCount.trim()) : '',
       status,
       createdAt: new Date().toISOString()
     };
@@ -329,6 +387,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
     setRoomLength('');
     setRoomWidth('');
     setChairsCount('');
+    setStallsCount('');
   };
 
   // تحميل سجل للتعديل
@@ -343,6 +402,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
     setRoomLength(rec.roomLength || '');
     setRoomWidth(rec.roomWidth || '');
     setChairsCount(rec.chairsCount || '');
+    setStallsCount(rec.stallsCount || '');
     setStatus(rec.status);
     setEditingId(rec.id);
     setShowLogView(false);
@@ -358,6 +418,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
       setRoomLength('');
       setRoomWidth('');
       setChairsCount('');
+      setStallsCount('');
     }
     showToast('تم حذف المرفق من السجل');
   };
@@ -577,7 +638,8 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
             } else if (managingField === 'stage') {
               setStageOptions(newOpts);
               saveCustomOptions('custom_stages_v2', newOpts);
-              if (!newOpts.includes(stage)) setStage(newOpts[0] || '');
+              const filteredNew = filterStagesBySection(newOpts, section);
+              if (!filteredNew.includes(stage)) setStage(filteredNew[0] || '');
             } else if (managingField === 'facilityType') {
               setFacilityTypeOptions(newOpts);
               saveCustomOptions('custom_facility_types_v1', newOpts);
@@ -597,7 +659,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
             </div>
             <div>
               <h1 className="text-base sm:text-lg font-black text-slate-800">
-                بطاقة مساحات الفصول والمرافق
+                بطاقة المرافق
               </h1>
               <div className="flex items-center gap-2 text-xs text-slate-500 font-bold mt-0.5">
                 <span>{complexName}</span>
@@ -673,7 +735,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                       label="المرحلة"
                       value={stage}
                       onChange={setStage}
-                      options={stageOptions}
+                      options={visibleStageOptions}
                       isAdmin={isAdmin}
                       onManageClick={() => setManagingField('stage')}
                     />
@@ -803,7 +865,10 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* الحقول الشرطية البسيطة: عند اختيار "فصل" يظهر الطول والعرض، وعند اختيار "مسرح" يظهر عدد الكراسي */}
+                  {/* الحقول الشرطية البسيطة:
+                      1) عند اختيار "فصل" يظهر الطول والعرض
+                      2) عند اختيار "مسرح" أو "قاعة الاجتماعات" يظهر عدد الكراسي
+                      3) عند اختيار "دورة المياه" يظهر عدد العيون */}
                   {isClassroom && (
                     <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200/80 grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
                       <div className="space-y-1.5">
@@ -847,19 +912,36 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                     </div>
                   )}
 
-                  {isTheater && (
+                  {isChairs && (
                     <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200/90 max-w-sm space-y-1.5">
                       <label className="flex items-center gap-1.5 text-xs font-extrabold text-amber-950">
                         <Armchair size={15} className="text-amber-600" />
-                        <span>عدد الكراسي</span>
+                        <span>عدد الكراسي ({facilityType})</span>
                       </label>
                       <input
                         type="text"
                         inputMode="numeric"
                         value={chairsCount}
                         onChange={(e) => setChairsCount(toEnglishDigits(e.target.value))}
-                        placeholder="اكتب عدد كراسي المسرح..."
+                        placeholder={`اكتب عدد كراسي ${facilityType}...`}
                         className="w-full py-2.5 px-3.5 bg-white border border-amber-300 focus:border-amber-600 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none tabular-nums-clean"
+                      />
+                    </div>
+                  )}
+
+                  {isRestroom && (
+                    <div className="p-4 rounded-xl bg-cyan-50/80 border border-cyan-200/90 max-w-sm space-y-1.5">
+                      <label className="flex items-center gap-1.5 text-xs font-extrabold text-cyan-950">
+                        <Droplets size={15} className="text-cyan-600" />
+                        <span>عدد العيون ({facilityType})</span>
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={stallsCount}
+                        onChange={(e) => setStallsCount(toEnglishDigits(e.target.value))}
+                        placeholder="اكتب عدد العيون..."
+                        className="w-full py-2.5 px-3.5 bg-white border border-cyan-300 focus:border-cyan-600 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none tabular-nums-clean"
                       />
                     </div>
                   )}
@@ -917,6 +999,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                             setRoomLength('');
                             setRoomWidth('');
                             setChairsCount('');
+                            setStallsCount('');
                           }}
                           className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs sm:text-sm transition-all cursor-pointer"
                         >
@@ -936,7 +1019,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                   </div>
                 </div>
 
-                {/* شريط أزرار المرافق: الضغط على أي مرفق (مثل فصل أو مسرح أو معمل) يعرض كل المحفوظ بداخله تحت مباشرة مع أيقونة حذف */}
+                {/* شريط أزرار المرافق: الضغط على أي مرفق (مثل فصل أو مسرح أو قاعة الاجتماعات أو دورة المياه) يعرض كل المحفوظ بداخله تحت مباشرة */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-xs sm:text-sm font-black text-slate-800">
@@ -1007,7 +1090,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                     })}
                   </div>
 
-                  {/* جدول المحفوظ داخل المرفق المختار حالياً (مثلاً كل الفصول المحفوظة بمساحتها) */}
+                  {/* جدول المحفوظ داخل المرفق المختار حالياً */}
                   <div className="pt-3 border-t border-slate-100">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                       <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
@@ -1053,8 +1136,11 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                                   <th className="py-2.5 px-3 text-center">المساحة</th>
                                 </>
                               )}
-                              {isTheater && (
+                              {isChairs && (
                                 <th className="py-2.5 px-3 text-center">عدد الكراسي</th>
+                              )}
+                              {isRestroom && (
+                                <th className="py-2.5 px-3 text-center">عدد العيون</th>
                               )}
                               <th className="py-2.5 px-3 text-center">الحالة</th>
                               <th className="py-2.5 px-3 text-center">حذف / تعديل</th>
@@ -1096,9 +1182,14 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                                       </td>
                                     </>
                                   )}
-                                  {isTheater && (
+                                  {isChairs && (
                                     <td className="py-2.5 px-3 text-center font-black text-amber-800 tabular-nums-clean">
                                       {rec.chairsCount ? `${toEnglishDigits(rec.chairsCount)} كرسي` : '—'}
+                                    </td>
+                                  )}
+                                  {isRestroom && (
+                                    <td className="py-2.5 px-3 text-center font-black text-cyan-800 tabular-nums-clean">
+                                      {rec.stallsCount ? `${toEnglishDigits(rec.stallsCount)} عين` : '—'}
                                     </td>
                                   )}
                                   <td className="py-2.5 px-3 text-center">
@@ -1291,7 +1382,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                           <th className="py-2.5 px-3">نوع المرفق</th>
                           <th className="py-2.5 px-3">الدور</th>
                           <th className="py-2.5 px-3 text-center">الرمز</th>
-                          <th className="py-2.5 px-3">التفاصيل (المساحة / الكراسي)</th>
+                          <th className="py-2.5 px-3">التفاصيل (المساحة / الكراسي / العيون)</th>
                           <th className="py-2.5 px-3 text-center">الحالة</th>
                           <th className="py-2.5 px-3 text-center">إجراءات</th>
                         </tr>
@@ -1299,7 +1390,8 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                       <tbody className="divide-y divide-slate-100">
                         {filteredLogRecords.map((rec, i) => {
                           const isCls = isClassroomFacility(rec.facilityType);
-                          const isTht = isTheaterFacility(rec.facilityType);
+                          const isChr = isChairsFacility(rec.facilityType);
+                          const isRst = isRestroomFacility(rec.facilityType);
                           const area = calculateArea(rec.roomLength, rec.roomWidth);
                           return (
                             <tr key={rec.id} className="hover:bg-blue-50/30 transition-colors">
@@ -1333,9 +1425,15 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
                                   ) : (
                                     <span className="text-slate-400">—</span>
                                   )
-                                ) : isTht ? (
+                                ) : isChr ? (
                                   rec.chairsCount ? (
                                     <span>عدد الكراسي: {toEnglishDigits(rec.chairsCount)} كرسي</span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )
+                                ) : isRst ? (
+                                  rec.stallsCount ? (
+                                    <span>عدد العيون: {toEnglishDigits(rec.stallsCount)} عين</span>
                                   ) : (
                                     <span className="text-slate-400">—</span>
                                   )

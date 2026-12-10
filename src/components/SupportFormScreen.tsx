@@ -27,6 +27,7 @@ import {
   DEFAULT_SUPPORT_STAGES,
   DEFAULT_SUPPORT_JOBS,
   DEFAULT_BANKS,
+  filterStagesBySection,
   loadCustomOptions,
   saveCustomOptions,
   fetchCustomOptionsFromFirestore
@@ -102,7 +103,18 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
   const [name, setName] = useState('');
   const [nationality, setNationality] = useState(nationalityOptions[0] || 'سعودي');
   const [section, setSection] = useState(sectionOptions[0] || 'إدارة مجمع');
-  const [stage, setStage] = useState(stageOptions[0] || 'تمهيدي');
+  const visibleStageOptions = filterStagesBySection(stageOptions, section);
+  const [stage, setStage] = useState(() => {
+    const initSec = sectionOptions[0] || 'إدارة مجمع';
+    const filtered = filterStagesBySection(stageOptions, initSec);
+    return filtered[0] || 'ابتدائي';
+  });
+
+  useEffect(() => {
+    if (visibleStageOptions.length > 0 && !visibleStageOptions.includes(stage)) {
+      setStage(visibleStageOptions.includes('ابتدائي') ? 'ابتدائي' : visibleStageOptions[0]);
+    }
+  }, [section, stageOptions, stage]);
   const [jobTitle, setJobTitle] = useState(jobOptions[0] || 'عامل');
   const [nationalId, setNationalId] = useState('');
   const [phone, setPhone] = useState('');
@@ -909,13 +921,13 @@ export const SupportFormScreen: React.FC<SupportFormScreenProps> = ({
                 accentColor="teal"
               />
 
-              {/* 5. المرحلة (مع إدارة للأدمن) */}
+              {/* 5. المرحلة (مع إدارة للأدمن، وبدون تمهيدي عند اختيار قسم بنين) */}
               <ManagedSelectField
                 label="المرحلة"
                 icon={<BookOpen size={13} className="text-teal-600" />}
                 value={stage}
                 onChange={setStage}
-                options={stageOptions}
+                options={visibleStageOptions}
                 onManageOptions={() => openOptionManager('stage', 'المرحلة', stageOptions, 'teal')}
                 isAdmin={isAdmin}
                 accentColor="teal"

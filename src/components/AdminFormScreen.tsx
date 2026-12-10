@@ -31,6 +31,7 @@ import {
   DEFAULT_ADMIN_SPECIALIZATIONS,
   DEFAULT_LICENSES,
   DEFAULT_BANKS,
+  filterStagesBySection,
   loadCustomOptions,
   saveCustomOptions,
   fetchCustomOptionsFromFirestore
@@ -132,9 +133,12 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
   const [nationality, setNationality] = useState(nationalityOptions[0] || 'سعودي');
   const [section, setSection] = useState(sectionOptions[0] || 'إدارة مجمع');
   const [track, setTrack] = useState(trackOptions[0] || 'مسار أهلي');
+  const visibleStageOptions = filterStagesBySection(stageOptions, section);
   const [stage, setStage] = useState(() => {
     const initialSec = sectionOptions[0] || 'إدارة مجمع';
-    return (initialSec === 'إدارة مجمع' || initialSec === 'إدارة المجمع') ? '' : (stageOptions[0] || 'تمهيدي');
+    if (initialSec === 'إدارة مجمع' || initialSec === 'إدارة المجمع') return '';
+    const filtered = filterStagesBySection(stageOptions, initialSec);
+    return filtered[0] || 'ابتدائي';
   });
   const [jobTitle, setJobTitle] = useState(jobOptions[0] || 'مدير مدرسة');
   const [nationalId, setNationalId] = useState('');
@@ -150,12 +154,21 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
 
   const isComplexAdminSection = section === 'إدارة مجمع' || section === 'إدارة المجمع';
 
+  useEffect(() => {
+    if (!isComplexAdminSection && visibleStageOptions.length > 0 && !visibleStageOptions.includes(stage)) {
+      setStage(visibleStageOptions.includes('ابتدائي') ? 'ابتدائي' : visibleStageOptions[0]);
+    }
+  }, [section, stageOptions, stage, isComplexAdminSection]);
+
   const handleSectionChange = (newSec: string) => {
     setSection(newSec);
     if (newSec === 'إدارة مجمع' || newSec === 'إدارة المجمع') {
       setStage('');
-    } else if (!stage) {
-      setStage(stageOptions[0] || 'تمهيدي');
+    } else {
+      const nextFiltered = filterStagesBySection(stageOptions, newSec);
+      if (!stage || !nextFiltered.includes(stage)) {
+        setStage(nextFiltered.includes('ابتدائي') ? 'ابتدائي' : (nextFiltered[0] || 'ابتدائي'));
+      }
     }
   };
 
@@ -1021,13 +1034,13 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
                 accentColor="indigo"
               />
 
-              {/* 6. المرحلة (غير نشطة عند اختيار إدارة مجمع لأن إدارة المجمع ليس لها مرحلة) */}
+              {/* 6. المرحلة (غير نشطة عند اختيار إدارة مجمع، وبدون تمهيدي عند اختيار قسم بنين) */}
               <ManagedSelectField
                 label="المرحلة"
                 icon={<BookOpen size={13} className="text-indigo-600" />}
                 value={isComplexAdminSection ? '' : stage}
                 onChange={setStage}
-                options={stageOptions}
+                options={visibleStageOptions}
                 onManageOptions={() => openOptionManager('stage', 'المرحلة', stageOptions, 'indigo')}
                 isAdmin={isAdmin}
                 accentColor="indigo"

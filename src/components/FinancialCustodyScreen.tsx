@@ -13,7 +13,8 @@ import {
   ArrowRight,
   Edit2,
   Eye,
-  EyeOff
+  EyeOff,
+  RotateCcw
 } from 'lucide-react';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { ManagedSelectField } from './ManagedSelectField';
@@ -39,11 +40,19 @@ interface FinancialCustodyScreenProps {
   isAdmin?: boolean;
 }
 
+export interface AdditionalReceiptEntry {
+  id: string;
+  amountWhole: string;
+  amountFraction: string;
+  date: string;
+}
+
 export interface SettlementEntry {
   id: string;
   amountWhole: string;
   amountFraction: string;
   date: string;
+  receiptsAfter?: AdditionalReceiptEntry[];
 }
 
 export interface FinancialCustodyRecord {
@@ -58,6 +67,8 @@ export interface FinancialCustodyRecord {
   receivedDate: string;
   settlements: SettlementEntry[];
   receivedAmount: number;
+  additionalReceivedAmount?: number;
+  totalReceivedAmount?: number;
   totalSettledAmount: number;
   remainingAmount: number;
   lastDate: string;
@@ -184,6 +195,14 @@ const createBlankSettlement = (): SettlementEntry => ({
   id: `settle_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
   amountWhole: '',
   amountFraction: '',
+  date: '',
+  receiptsAfter: []
+});
+
+const createBlankAdditionalReceipt = (): AdditionalReceiptEntry => ({
+  id: `receipt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+  amountWhole: '',
+  amountFraction: '',
   date: ''
 });
 
@@ -229,93 +248,6 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
       cancelled = true;
     };
   }, [complexName, academicYear]);
-
-  const sectionAdminsList = useMemo(() => {
-    const normSec = normalizeArabic(section || '');
-    const normTrk = normalizeArabic(track || '').replace(/^مسار\s+/, '');
-
-    const matchesSection = (a: AdminRecord) => {
-      const aSec = normalizeArabic(a.section || '');
-      const aStg = normalizeArabic(a.stage || '');
-      if (normSec === 'بنين') {
-        if (aSec.includes('بنات') || aStg.includes('بنات')) return false;
-        return aSec.includes('بنين') || aStg.includes('بنين') || !aSec;
-      }
-      if (normSec === 'بنات') {
-        if (aSec.includes('بنين') || aStg.includes('بنين')) return false;
-        return aSec.includes('بنات') || aStg.includes('بنات') || !aSec;
-      }
-      return !aSec || aSec === normSec || aSec.includes(normSec);
-    };
-
-    const matchesTrack = (a: AdminRecord) => {
-      const aTrk = normalizeArabic(a.track || '').replace(/^مسار\s+/, '');
-      if (!aTrk || aTrk === 'عام' || aTrk.includes('جميع')) return true;
-      return aTrk === normTrk || aTrk.includes(normTrk) || normTrk.includes(aTrk);
-    };
-
-    let filtered = staffAdmins.filter((a) => a.name && matchesSection(a) && matchesTrack(a));
-    if (filtered.length === 0) {
-      filtered = staffAdmins.filter((a) => a.name && matchesSection(a));
-    }
-    if (filtered.length === 0) {
-      filtered = staffAdmins.filter((a) => Boolean(a.name));
-    }
-
-    const uniqueNames = Array.from(
-      new Set<string>(filtered.map((a) => (a.name || '').trim()).filter(Boolean))
-    );
-    return uniqueNames.sort((a, b) => a.localeCompare(b, 'ar'));
-  }, [staffAdmins, section, track]);
-
-  const [responsibleName, setResponsibleName] = useState<string>('');
-
-  useEffect(() => {
-    if (sectionAdminsList.length > 0) {
-      if (!responsibleName || !sectionAdminsList.includes(responsibleName)) {
-        setResponsibleName(sectionAdminsList[0]);
-      }
-    }
-  }, [sectionAdminsList]);
-
-  // إظهار نموذج العهدة بعد الضغط على OK
-  const [isConfirmedOk, setIsConfirmedOk] = useState<boolean>(false);
-
-  // حقول النموذج البسيط
-  const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
-  const [receivedWhole, setReceivedWhole] = useState<string>('');
-  const [receivedFraction, setReceivedFraction] = useState<string>('');
-  const [receivedDate, setReceivedDate] = useState<string>('');
-  const [settlements, setSettlements] = useState<SettlementEntry[]>(() => [
-    createBlankSettlement()
-  ]);
-
-  // عرض السجل (إظهار أو إخفاء السجل)
-  const [showLogView, setShowLogView] = useState<boolean>(false);
-  const [showInlineLog, setShowInlineLog] = useState<boolean>(true);
-  const [managingField, setManagingField] = useState<'track' | 'section' | null>(null);
-
-  // دالة تفريغ الأرقام والبدء من جديد عند اختيار مسؤول جديد
-  const resetFormFields = () => {
-    setEditingRecordId(null);
-    setReceivedWhole('');
-    setReceivedFraction('');
-    setReceivedDate('');
-    setSettlements([createBlankSettlement()]);
-  };
-
-  const handleResponsibleChange = (newResp: string) => {
-    setResponsibleName(newResp);
-    resetFormFields();
-  };
-
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3000);
-  };
 
   // تخزين سجل العهد المحفوظة
   const storageKey = useMemo(
@@ -397,36 +329,245 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     } catch {}
   };
 
-  // حساب المبلغ المستلم والتسويات والمتبقي
+  const sectionAdminsList = useMemo(() => {
+    const normSec = normalizeArabic(section || '');
+    const normTrk = normalizeArabic(track || '').replace(/^مسار\s+/, '');
+
+    const matchesSection = (a: AdminRecord) => {
+      const aSec = normalizeArabic(a.section || '');
+      const aStg = normalizeArabic(a.stage || '');
+      if (normSec === 'بنين') {
+        if (aSec.includes('بنات') || aStg.includes('بنات')) return false;
+        return aSec.includes('بنين') || aStg.includes('بنين') || !aSec;
+      }
+      if (normSec === 'بنات') {
+        if (aSec.includes('بنين') || aStg.includes('بنين')) return false;
+        return aSec.includes('بنات') || aStg.includes('بنات') || !aSec;
+      }
+      return !aSec || aSec === normSec || aSec.includes(normSec);
+    };
+
+    const matchesTrack = (a: AdminRecord) => {
+      const aTrk = normalizeArabic(a.track || '').replace(/^مسار\s+/, '');
+      if (!aTrk || aTrk === 'عام' || aTrk.includes('جميع')) return true;
+      return aTrk === normTrk || aTrk.includes(normTrk) || normTrk.includes(aTrk);
+    };
+
+    let filtered = staffAdmins.filter((a) => a.name && matchesSection(a) && matchesTrack(a));
+    if (filtered.length === 0) {
+      filtered = staffAdmins.filter((a) => a.name && matchesSection(a));
+    }
+    if (filtered.length === 0) {
+      filtered = staffAdmins.filter((a) => Boolean(a.name));
+    }
+
+    // تضمين أي مسؤول أو معلم محفوظ مسبقاً في السجل لهذا القسم لسهولة اختياره وتعديله مباشرة
+    const savedNamesForSection = savedLog
+      .filter((r) => {
+        const rSec = normalizeArabic(r.section || '');
+        return !rSec || rSec === normSec;
+      })
+      .map((r) => (r.responsibleName || '').trim())
+      .filter(Boolean);
+
+    const uniqueNames = Array.from(
+      new Set<string>([
+        ...filtered.map((a) => (a.name || '').trim()).filter(Boolean),
+        ...savedNamesForSection
+      ])
+    );
+    return uniqueNames.sort((a, b) => a.localeCompare(b, 'ar'));
+  }, [staffAdmins, savedLog, section, track]);
+
+  const [responsibleName, setResponsibleName] = useState<string>('');
+
+  // إظهار نموذج العهدة بعد الضغط على OK أو عند وجود سجل محفوظ للمسؤول المختار
+  const [isConfirmedOk, setIsConfirmedOk] = useState<boolean>(false);
+
+  // حقول النموذج
+  const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
+  const [receivedWhole, setReceivedWhole] = useState<string>('');
+  const [receivedFraction, setReceivedFraction] = useState<string>('');
+  const [receivedDate, setReceivedDate] = useState<string>('');
+  const [settlements, setSettlements] = useState<SettlementEntry[]>(() => [
+    createBlankSettlement()
+  ]);
+
+  // عرض السجل (إظهار أو إخفاء السجل)
+  const [showLogView, setShowLogView] = useState<boolean>(false);
+  const [showInlineLog, setShowInlineLog] = useState<boolean>(true);
+  const [managingField, setManagingField] = useState<'track' | 'section' | null>(null);
+
+  // دالة تفريغ الأرقام والبدء من جديد
+  const resetFormFields = () => {
+    setEditingRecordId(null);
+    setReceivedWhole('');
+    setReceivedFraction('');
+    setReceivedDate('');
+    setSettlements([createBlankSettlement()]);
+  };
+
+  // البحث عن سجل محفوظ للمسؤول / المعلم المختار
+  const findExistingRecordForPerson = (
+    personName: string,
+    targetTrack: string,
+    targetSection: string,
+    logList: FinancialCustodyRecord[]
+  ): FinancialCustodyRecord | undefined => {
+    const normPerson = normalizeArabic((personName || '').trim());
+    if (!normPerson) return undefined;
+    const normTrk = normalizeArabic(targetTrack || '');
+    const normSec = normalizeArabic(targetSection || '');
+
+    // الأولوية لنفس المسار والقسم، ثم لنفس الاسم في أي مسار/قسم
+    return (
+      logList.find(
+        (r) =>
+          normalizeArabic((r.responsibleName || '').trim()) === normPerson &&
+          normalizeArabic(r.track || '') === normTrk &&
+          normalizeArabic(r.section || '') === normSec
+      ) ||
+      logList.find(
+        (r) => normalizeArabic((r.responsibleName || '').trim()) === normPerson
+      )
+    );
+  };
+
+  // تحميل بيانات السجل المحفوظ للمسؤول مباشرة للتعديل عليها دون الحاجة للضغط على "تعديل" من السجل
+  const applyRecordToForm = (rec: FinancialCustodyRecord) => {
+    setEditingRecordId(rec.id);
+    setReceivedWhole(rec.receivedWhole || '');
+    setReceivedFraction(rec.receivedFraction || '');
+    setReceivedDate(rec.receivedDate || '');
+    setSettlements(
+      Array.isArray(rec.settlements) && rec.settlements.length > 0
+        ? rec.settlements.map((s) => ({
+            ...s,
+            receiptsAfter: Array.isArray(s.receiptsAfter) ? s.receiptsAfter : []
+          }))
+        : [createBlankSettlement()]
+    );
+    setIsConfirmedOk(true);
+  };
+
+  // عند اختيار اسم المسؤول/المعلم: إذا كان له سجل محفوظ يظهر التعديل على سجله مباشرة، وإلا يفرغ الحقول ويبدأ من جديد
+  const handleResponsibleChange = (
+    newResp: string,
+    currentTrack = track,
+    currentSection = section
+  ) => {
+    setResponsibleName(newResp);
+    const existing = findExistingRecordForPerson(
+      newResp,
+      currentTrack,
+      currentSection,
+      savedLog
+    );
+    if (existing) {
+      applyRecordToForm(existing);
+    } else {
+      resetFormFields();
+    }
+  };
+
+  useEffect(() => {
+    if (sectionAdminsList.length > 0) {
+      if (!responsibleName || !sectionAdminsList.includes(responsibleName)) {
+        const defaultResp = sectionAdminsList[0];
+        setResponsibleName(defaultResp);
+        const existing = findExistingRecordForPerson(
+          defaultResp,
+          track,
+          section,
+          savedLog
+        );
+        if (existing) {
+          applyRecordToForm(existing);
+        } else {
+          resetFormFields();
+        }
+      }
+    }
+  }, [sectionAdminsList]);
+
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  };
+
+  // حساب المبلغ المستلم الأولي + التسويات + الاستلامات الإضافية بين التسويات + المتبقي النهائي
   const receivedNumeric = useMemo(
     () => parseSplitAmount(receivedWhole, receivedFraction),
     [receivedWhole, receivedFraction]
   );
 
   const settlementsComputed = useMemo(() => {
-    let runningRemaining = receivedNumeric;
+    let runningBalance = receivedNumeric;
+
     return settlements.map((s, idx) => {
+      const balanceBeforeSettlement = runningBalance;
       const amt = parseSplitAmount(s.amountWhole, s.amountFraction);
-      runningRemaining = Math.round((runningRemaining - amt) * 100) / 100;
+      const remainingAfterSettlement = Math.round((balanceBeforeSettlement - amt) * 100) / 100;
+      runningBalance = remainingAfterSettlement;
+
+      const receiptsList = Array.isArray(s.receiptsAfter) ? s.receiptsAfter : [];
+      const computedReceipts = receiptsList.map((r, rIdx) => {
+        const balanceBeforeReceipt = runningBalance;
+        const receiptAmt = parseSplitAmount(r.amountWhole, r.amountFraction);
+        const totalAfterReceipt = Math.round((balanceBeforeReceipt + receiptAmt) * 100) / 100;
+        runningBalance = totalAfterReceipt;
+        return {
+          ...r,
+          receiptIndex: rIdx,
+          numericAmount: receiptAmt,
+          balanceBeforeReceipt,
+          totalAfterReceipt
+        };
+      });
+
       return {
         ...s,
         index: idx,
         title: getSettlementTitle(idx),
+        balanceBeforeSettlement,
         numericAmount: amt,
-        remainingAfter: runningRemaining
+        remainingAfterSettlement,
+        computedReceipts,
+        balanceAfterAllReceipts: runningBalance
       };
     });
   }, [settlements, receivedNumeric]);
 
-  const totalSettledNumeric = useMemo(
-    () => settlementsComputed.reduce((acc, s) => acc + s.numericAmount, 0),
+  const totalAdditionalReceivedNumeric = useMemo(
+    () =>
+      settlementsComputed.reduce(
+        (acc, s) =>
+          acc + s.computedReceipts.reduce((rAcc, r) => rAcc + r.numericAmount, 0),
+        0
+      ),
     [settlementsComputed]
   );
 
-  const finalRemainingNumeric = useMemo(
-    () => Math.round((receivedNumeric - totalSettledNumeric) * 100) / 100,
-    [receivedNumeric, totalSettledNumeric]
+  const totalAllReceivedNumeric = useMemo(
+    () => Math.round((receivedNumeric + totalAdditionalReceivedNumeric) * 100) / 100,
+    [receivedNumeric, totalAdditionalReceivedNumeric]
   );
+
+  const totalSettledNumeric = useMemo(
+    () =>
+      Math.round(
+        settlementsComputed.reduce((acc, s) => acc + s.numericAmount, 0) * 100
+      ) / 100,
+    [settlementsComputed]
+  );
+
+  const finalRemainingNumeric = useMemo(() => {
+    if (settlementsComputed.length === 0) return receivedNumeric;
+    return settlementsComputed[settlementsComputed.length - 1].balanceAfterAllReceipts;
+  }, [settlementsComputed, receivedNumeric]);
 
   // تحديث تسوية
   const updateSettlementField = (id: string, patch: Partial<SettlementEntry>) => {
@@ -448,14 +589,75 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     });
   };
 
-  // عند الضغط على OK يفرغ الأرقام المكتوبة ويبدأ من جديد للمسؤول المختار
+  // إضافة "استلام" (مبلغ إضافي جديد يضاف مع المبلغ المتبقي بعد التسوية وقبل التسوية التالية)
+  const handleAddReceiptAfterSettlement = (settlementId: string) => {
+    setSettlements((prev) =>
+      prev.map((s) => {
+        if (s.id !== settlementId) return s;
+        const existingReceipts = Array.isArray(s.receiptsAfter) ? s.receiptsAfter : [];
+        return {
+          ...s,
+          receiptsAfter: [...existingReceipts, createBlankAdditionalReceipt()]
+        };
+      })
+    );
+  };
+
+  // تحديث بيانات "استلام" إضافي بعد تسوية معينة
+  const updateReceiptAfterSettlement = (
+    settlementId: string,
+    receiptId: string,
+    patch: Partial<AdditionalReceiptEntry>
+  ) => {
+    setSettlements((prev) =>
+      prev.map((s) => {
+        if (s.id !== settlementId) return s;
+        const existingReceipts = Array.isArray(s.receiptsAfter) ? s.receiptsAfter : [];
+        return {
+          ...s,
+          receiptsAfter: existingReceipts.map((r) =>
+            r.id === receiptId ? { ...r, ...patch } : r
+          )
+        };
+      })
+    );
+  };
+
+  // حذف "استلام" إضافي بعد تسوية معينة
+  const handleDeleteReceiptAfterSettlement = (
+    settlementId: string,
+    receiptId: string
+  ) => {
+    setSettlements((prev) =>
+      prev.map((s) => {
+        if (s.id !== settlementId) return s;
+        const existingReceipts = Array.isArray(s.receiptsAfter) ? s.receiptsAfter : [];
+        return {
+          ...s,
+          receiptsAfter: existingReceipts.filter((r) => r.id !== receiptId)
+        };
+      })
+    );
+  };
+
+  // عند الضغط على OK: يفتح سجل المسؤول إن كان موجوداً للتعديل عليه، أو يفتح نموذجاً جديداً إن لم يكن له سجل
   const handleClickOk = () => {
     if (!responsibleName.trim()) {
       showToast('يرجى اختيار المسؤول أولاً');
       return;
     }
-    resetFormFields();
-    setIsConfirmedOk(true);
+    const existing = findExistingRecordForPerson(
+      responsibleName,
+      track,
+      section,
+      savedLog
+    );
+    if (existing) {
+      applyRecordToForm(existing);
+    } else {
+      resetFormFields();
+      setIsConfirmedOk(true);
+    }
     setShowLogView(false);
   };
 
@@ -466,17 +668,30 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
       return;
     }
 
-    // تحديد التاريخ المعتمد للعملية (تاريخ آخر تسوية أو تاريخ الاستلام أو تاريخ اليوم)
-    const lastSettlementWithDate = [...settlements]
-      .reverse()
-      .find((s) => (s.date || '').trim() !== '');
-    const effectiveDate =
-      lastSettlementWithDate?.date ||
-      receivedDate ||
-      new Date().toISOString().slice(0, 10);
+    // تحديد التاريخ المعتمد للعملية (تاريخ آخر تسوية/استلام أو تاريخ الاستلام الأول أو تاريخ اليوم)
+    let latestDate = receivedDate || '';
+    settlements.forEach((s) => {
+      if ((s.date || '').trim() !== '') latestDate = s.date;
+      (s.receiptsAfter || []).forEach((r) => {
+        if ((r.date || '').trim() !== '') latestDate = r.date;
+      });
+    });
+    const effectiveDate = latestDate || new Date().toISOString().slice(0, 10);
+
+    // إذا كان للمسؤول سجل محفوظ مسبقاً، نقوم بتحديثه مباشرة
+    const matchingExisting = findExistingRecordForPerson(
+      responsibleName,
+      track,
+      section,
+      savedLog
+    );
+    const targetRecordId =
+      editingRecordId ||
+      matchingExisting?.id ||
+      `custody_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     const record: FinancialCustodyRecord = {
-      id: editingRecordId || `custody_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: targetRecordId,
       complexName,
       academicYear,
       track,
@@ -487,29 +702,26 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
       receivedDate: receivedDate || effectiveDate,
       settlements,
       receivedAmount: receivedNumeric,
+      additionalReceivedAmount: totalAdditionalReceivedNumeric,
+      totalReceivedAmount: totalAllReceivedNumeric,
       totalSettledAmount: totalSettledNumeric,
       remainingAmount: finalRemainingNumeric,
       lastDate: effectiveDate,
       createdAt: new Date().toISOString()
     };
 
+    const existsInLog = savedLog.some((r) => r.id === targetRecordId);
     let nextList: FinancialCustodyRecord[];
-    if (editingRecordId) {
-      nextList = savedLog.map((r) => (r.id === editingRecordId ? record : r));
-      showToast(`تم تحديث عهدة «${responsibleName}» في السجل بنجاح`);
+    if (existsInLog) {
+      nextList = savedLog.map((r) => (r.id === targetRecordId ? record : r));
+      showToast(`تم تحديث سجل عهدة «${responsibleName}» بنجاح`);
     } else {
       nextList = [record, ...savedLog];
       showToast(`تم حفظ عهدة «${responsibleName}» في السجل بنجاح`);
     }
 
     persistLog(nextList);
-
-    // إعادة تهيئة الحقول لعهدة جديدة مع عرض السجل بالأسفل
-    setEditingRecordId(null);
-    setReceivedWhole('');
-    setReceivedFraction('');
-    setReceivedDate('');
-    setSettlements([createBlankSettlement()]);
+    setEditingRecordId(targetRecordId);
   };
 
   // تعديل عهدة من السجل
@@ -517,16 +729,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     setTrack(rec.track);
     setSection(rec.section);
     setResponsibleName(rec.responsibleName);
-    setReceivedWhole(rec.receivedWhole);
-    setReceivedFraction(rec.receivedFraction);
-    setReceivedDate(rec.receivedDate);
-    setSettlements(
-      Array.isArray(rec.settlements) && rec.settlements.length > 0
-        ? rec.settlements
-        : [createBlankSettlement()]
-    );
-    setEditingRecordId(rec.id);
-    setIsConfirmedOk(true);
+    applyRecordToForm(rec);
     setShowLogView(false);
   };
 
@@ -535,9 +738,117 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     const nextList = savedLog.filter((r) => r.id !== id);
     persistLog(nextList);
     if (editingRecordId === id) {
-      setEditingRecordId(null);
+      resetFormFields();
     }
     showToast('تم حذف العهدة من السجل');
+  };
+
+  // عرض تفاصيل التسويات والاستلامات الإضافية داخل السجل مرتبة كلها تحت بعضها عمودياً
+  const renderRecordSettlementsVerticalList = (rec: FinancialCustodyRecord) => {
+    if (!Array.isArray(rec.settlements) || rec.settlements.length === 0) {
+      return null;
+    }
+
+    let runningRem = rec.receivedAmount;
+
+    return (
+      <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
+        <div className="text-xs font-black text-slate-700">
+          تفاصيل التسويات والاستلامات (مرتبة تحت بعضها):
+        </div>
+        <div className="flex flex-col space-y-2">
+          {rec.settlements.map((st, idx) => {
+            const balanceBeforeSt = runningRem;
+            const stAmt = parseSplitAmount(st.amountWhole, st.amountFraction);
+            const remAfterSt = Math.round((balanceBeforeSt - stAmt) * 100) / 100;
+            runningRem = remAfterSt;
+
+            const receiptsList = Array.isArray(st.receiptsAfter)
+              ? st.receiptsAfter
+              : [];
+
+            return (
+              <React.Fragment key={st.id || idx}>
+                {/* سطر التسوية */}
+                <div className="w-full p-3 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm font-bold text-slate-800 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-black text-indigo-700">
+                      {getSettlementTitle(idx)}:
+                    </span>
+                    <span
+                      dir="ltr"
+                      className="px-2.5 py-0.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 font-black tabular-nums-clean"
+                    >
+                      {formatComputedAmount(stAmt)}
+                    </span>
+                    {st.date && (
+                      <span className="text-xs text-slate-500 font-bold tabular-nums-clean">
+                        بتاريخ {st.date}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-emerald-700">
+                    <span>المتبقي:</span>
+                    <span
+                      dir="ltr"
+                      className="px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 tabular-nums-clean"
+                    >
+                      {formatComputedAmount(remAfterSt)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* أي مبالغ "استلام" إضافية تمت بعد هذه التسوية وقبل التسوية التالية تظهر تحتها مباشرة */}
+                {receiptsList.map((rcp, rIdx) => {
+                  const prevRem = runningRem;
+                  const rcpAmt = parseSplitAmount(
+                    rcp.amountWhole,
+                    rcp.amountFraction
+                  );
+                  const newTotalRem = Math.round((prevRem + rcpAmt) * 100) / 100;
+                  runningRem = newTotalRem;
+
+                  return (
+                    <div
+                      key={rcp.id || `${idx}_rcp_${rIdx}`}
+                      className="w-full p-3 rounded-xl bg-sky-50/90 border border-sky-200 text-xs sm:text-sm font-bold text-sky-950 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-black text-sky-700">
+                          + استلام (مبلغ مضاف):
+                        </span>
+                        <span
+                          dir="ltr"
+                          className="px-2.5 py-0.5 rounded-lg bg-white text-sky-900 border border-sky-300 font-black tabular-nums-clean"
+                        >
+                          {formatComputedAmount(rcpAmt)}
+                        </span>
+                        {rcp.date && (
+                          <span className="text-xs text-sky-700 font-bold tabular-nums-clean">
+                            بتاريخ {rcp.date}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-blue-800">
+                        <span>المبلغ الإجمالي بعد الاستلام:</span>
+                        <span
+                          dir="ltr"
+                          className="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white tabular-nums-clean"
+                        >
+                          {formatComputedAmount(newTotalRem)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </div>
+    );
   };
 
   const modalContent = (
@@ -658,7 +969,17 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                         value={track}
                         onChange={(val) => {
                           setTrack(val);
-                          resetFormFields();
+                          const existing = findExistingRecordForPerson(
+                            responsibleName,
+                            val,
+                            section,
+                            savedLog
+                          );
+                          if (existing) {
+                            applyRecordToForm(existing);
+                          } else {
+                            resetFormFields();
+                          }
                         }}
                         options={trackOptions}
                         isAdmin={isAdmin}
@@ -672,7 +993,17 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                         value={section}
                         onChange={(val) => {
                           setSection(val);
-                          resetFormFields();
+                          const existing = findExistingRecordForPerson(
+                            responsibleName,
+                            track,
+                            val,
+                            savedLog
+                          );
+                          if (existing) {
+                            applyRecordToForm(existing);
+                          } else {
+                            resetFormFields();
+                          }
                         }}
                         options={sectionOptions}
                         isAdmin={isAdmin}
@@ -717,9 +1048,29 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {/* تنبيه يوضح أنه تم فتح سجل المسؤول المختار للتعديل التلقائي */}
+                  {editingRecordId && isConfirmedOk && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-blue-50/90 border border-blue-200 text-xs font-extrabold text-blue-900">
+                      <div className="flex items-center gap-2">
+                        <Edit2 size={14} className="text-blue-600 shrink-0" />
+                        <span>
+                          تم فتح السجل المحفوظ الخاص بـ «{responsibleName}» للتعديل والإضافة مباشرة.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={resetFormFields}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-black cursor-pointer"
+                      >
+                        <RotateCcw size={12} />
+                        <span>تفريغ الحقول للبدء من جديد</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                {/* 2. تفاصيل المبلغ المستلم والتسويات والمتبقي (تظهر بعد الضغط على OK) */}
+                {/* 2. تفاصيل المبلغ المستلم والتسويات والاستلامات والمتبقي (تظهر بعد الضغط على OK أو عند اختيار اسم له سجل) */}
                 {isConfirmedOk && (
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-6 animate-in fade-in duration-150">
                     {/* المبلغ المستلم + التاريخ */}
@@ -750,84 +1101,206 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                       </div>
                     </div>
 
-                    {/* التسويات (تسوية أولى، تسوية ثانية، ...) */}
+                    {/* التسويات (تسوية أولى، ثم صلاحية "استلام"، ثم تسوية ثانية، ...) */}
                     <div className="space-y-4">
                       {settlementsComputed.map((settle) => (
-                        <div
-                          key={settle.id}
-                          className="p-4 rounded-xl bg-slate-50/80 border border-slate-200 space-y-3"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs sm:text-sm font-black text-slate-900">
-                              {settle.title}
-                            </span>
-                            {settlements.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteSettlement(settle.id)}
-                                className="text-xs font-extrabold text-rose-600 hover:text-rose-800 flex items-center gap-1 cursor-pointer"
-                              >
-                                <Trash2 size={13} />
-                                <span>حذف</span>
-                              </button>
-                            )}
+                        <div key={settle.id} className="space-y-3">
+                          {/* بطاقة التسوية */}
+                          <div className="p-4 rounded-xl bg-slate-50/90 border border-slate-200 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs sm:text-sm font-black text-slate-900">
+                                  {settle.title}
+                                </span>
+                                {settle.index > 0 && (
+                                  <span className="text-[11px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
+                                    يخصم من المبلغ الإجمالي المتاح ({formatComputedAmount(settle.balanceBeforeSettlement)})
+                                  </span>
+                                )}
+                              </div>
+
+                              {settlements.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteSettlement(settle.id)}
+                                  className="text-xs font-extrabold text-rose-600 hover:text-rose-800 flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 size={13} />
+                                  <span>حذف</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+                              <div className="md:col-span-7 space-y-1">
+                                <label className="block text-xs font-bold text-slate-600">
+                                  المبلغ
+                                </label>
+                                <SimpleSplitAmountBox
+                                  wholeValue={settle.amountWhole}
+                                  fractionValue={settle.amountFraction}
+                                  onWholeChange={(val) =>
+                                    updateSettlementField(settle.id, { amountWhole: val })
+                                  }
+                                  onFractionChange={(val) =>
+                                    updateSettlementField(settle.id, { amountFraction: val })
+                                  }
+                                />
+                              </div>
+
+                              <div className="md:col-span-5 space-y-1">
+                                <label className="flex items-center gap-1 text-xs font-bold text-slate-600">
+                                  <Calendar size={14} className="text-blue-600" />
+                                  <span>التاريخ</span>
+                                </label>
+                                <input
+                                  type="date"
+                                  value={settle.date}
+                                  onChange={(e) =>
+                                    updateSettlementField(settle.id, { date: e.target.value })
+                                  }
+                                  className="w-full py-2.5 px-3.5 bg-white border-2 border-slate-300 focus:border-blue-600 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer"
+                                />
+                              </div>
+                            </div>
+
+                            {/* المتبقي بعد هذه التسوية + زر "استلام" لإضافة مبلغ جديد يضاف مع المبلغ المتبقي قبل التسوية التالية */}
+                            <div className="pt-2.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-black">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-slate-700">المتبقي:</span>
+                                <span
+                                  dir="ltr"
+                                  className="px-3 py-1 rounded-lg bg-emerald-600 text-white tabular-nums-clean"
+                                >
+                                  {formatComputedAmount(settle.remainingAfterSettlement)}
+                                </span>
+
+                                {/* زر كلمة "استلام" لإضافة مبلغ جديد يضاف مع المبلغ المتبقي */}
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddReceiptAfterSettlement(settle.id)}
+                                  className="flex items-center gap-1.5 px-3.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-2xs transition-all cursor-pointer"
+                                  title="إضافة مبلغ استلام جديد يضاف مع المبلغ المتبقي"
+                                >
+                                  <Plus size={14} />
+                                  <span>استلام</span>
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 text-blue-900 bg-blue-50 border border-blue-200 px-3 py-1 rounded-lg">
+                                <UserCheck size={15} className="text-blue-600" />
+                                <span>المسؤول: {responsibleName}</span>
+                              </div>
+                            </div>
                           </div>
 
-                          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-                            <div className="md:col-span-7 space-y-1">
-                              <label className="block text-xs font-bold text-slate-600">
-                                المبلغ
-                              </label>
-                              <SimpleSplitAmountBox
-                                wholeValue={settle.amountWhole}
-                                fractionValue={settle.amountFraction}
-                                onWholeChange={(val) =>
-                                  updateSettlementField(settle.id, { amountWhole: val })
-                                }
-                                onFractionChange={(val) =>
-                                  updateSettlementField(settle.id, { amountFraction: val })
-                                }
-                              />
-                            </div>
+                          {/* صناديق "استلام" المضافة بعد هذه التسوية وقبل التسوية التالية */}
+                          {settle.computedReceipts.map((rcp, rIdx) => (
+                            <div
+                              key={rcp.id}
+                              className="p-4 rounded-xl bg-sky-50/90 border-2 border-sky-200 space-y-3 mr-3 sm:mr-6"
+                            >
+                              <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2.5 py-0.5 rounded-lg bg-sky-600 text-white text-xs font-black">
+                                    استلام {settle.computedReceipts.length > 1 ? rIdx + 1 : ''}
+                                  </span>
+                                  <span className="text-xs font-extrabold text-sky-900">
+                                    إضافة مبلغ جديد يُضاف إلى المبلغ المتبقي ({formatComputedAmount(rcp.balanceBeforeReceipt)})
+                                  </span>
+                                </div>
 
-                            <div className="md:col-span-5 space-y-1">
-                              <label className="flex items-center gap-1 text-xs font-bold text-slate-600">
-                                <Calendar size={14} className="text-blue-600" />
-                                <span>التاريخ</span>
-                              </label>
-                              <input
-                                type="date"
-                                value={settle.date}
-                                onChange={(e) =>
-                                  updateSettlementField(settle.id, { date: e.target.value })
-                                }
-                                className="w-full py-2.5 px-3.5 bg-white border-2 border-slate-300 focus:border-blue-600 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer"
-                              />
-                            </div>
-                          </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDeleteReceiptAfterSettlement(settle.id, rcp.id)
+                                  }
+                                  className="text-xs font-extrabold text-rose-600 hover:text-rose-800 flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 size={13} />
+                                  <span>حذف الاستلام</span>
+                                </button>
+                              </div>
 
-                          {/* المتبقي بعد هذه التسوية وبجانبه اسم المسؤول */}
-                          <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-black">
-                            <div className="flex items-center gap-2">
-                              <span className="text-slate-700">المتبقي:</span>
-                              <span
-                                dir="ltr"
-                                className="px-3 py-1 rounded-lg bg-emerald-600 text-white tabular-nums-clean"
-                              >
-                                {formatComputedAmount(settle.remainingAfter)}
-                              </span>
-                            </div>
+                              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+                                <div className="md:col-span-7 space-y-1">
+                                  <label className="block text-xs font-bold text-sky-900">
+                                    مبلغ الاستلام الجديد
+                                  </label>
+                                  <SimpleSplitAmountBox
+                                    wholeValue={rcp.amountWhole}
+                                    fractionValue={rcp.amountFraction}
+                                    onWholeChange={(val) =>
+                                      updateReceiptAfterSettlement(settle.id, rcp.id, {
+                                        amountWhole: val
+                                      })
+                                    }
+                                    onFractionChange={(val) =>
+                                      updateReceiptAfterSettlement(settle.id, rcp.id, {
+                                        amountFraction: val
+                                      })
+                                    }
+                                  />
+                                </div>
 
-                            <div className="flex items-center gap-1.5 text-blue-900 bg-blue-50 border border-blue-200 px-3 py-1 rounded-lg">
-                              <UserCheck size={15} className="text-blue-600" />
-                              <span>المسؤول: {responsibleName}</span>
+                                <div className="md:col-span-5 space-y-1">
+                                  <label className="flex items-center gap-1 text-xs font-bold text-sky-900">
+                                    <Calendar size={14} className="text-sky-600" />
+                                    <span>تاريخ الاستلام</span>
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={rcp.date}
+                                    onChange={(e) =>
+                                      updateReceiptAfterSettlement(settle.id, rcp.id, {
+                                        date: e.target.value
+                                      })
+                                    }
+                                    className="w-full py-2.5 px-3.5 bg-white border-2 border-sky-300 focus:border-sky-600 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer"
+                                  />
+                                </div>
+                              </div>
+
+                              {/* المبلغ الإجمالي بعد إضافة الاستلام إلى المتبقي */}
+                              <div className="pt-2 border-t border-sky-200/80 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-black">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sky-950">
+                                    المبلغ الإجمالي (المتبقي + الاستلام):
+                                  </span>
+                                  <span
+                                    dir="ltr"
+                                    className="px-3 py-1 rounded-lg bg-blue-600 text-white tabular-nums-clean"
+                                  >
+                                    {formatComputedAmount(rcp.totalAfterReceipt)}
+                                  </span>
+                                </div>
+
+                                <span className="text-xs font-bold text-sky-800">
+                                  (تُخصم التسوية التالية من هذا الإجمالي)
+                                </span>
+                              </div>
                             </div>
-                          </div>
+                          ))}
                         </div>
                       ))}
 
-                      {/* زر إضافة تسوية ثانية وهكذا */}
-                      <div>
+                      {/* أزرار إضافة استلام أو إضافة تسوية ثانية وهكذا */}
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {settlements.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleAddReceiptAfterSettlement(
+                                settlements[settlements.length - 1].id
+                              )
+                            }
+                            className="flex items-center gap-1.5 px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-extrabold text-xs sm:text-sm shadow-2xs transition-all cursor-pointer"
+                          >
+                            <Plus size={16} />
+                            <span>استلام</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={handleAddSettlement}
@@ -863,22 +1336,6 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2">
-                        {editingRecordId && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingRecordId(null);
-                              setReceivedWhole('');
-                              setReceivedFraction('');
-                              setReceivedDate('');
-                              setSettlements([createBlankSettlement()]);
-                            }}
-                            className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs sm:text-sm cursor-pointer"
-                          >
-                            إلغاء التعديل
-                          </button>
-                        )}
-
                         <button
                           type="button"
                           onClick={handleSaveToLog}
@@ -892,7 +1349,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                   </div>
                 )}
 
-                {/* 3. زر إظهار / إخفاء السجل + عرض السجل مع تفاصيل التسويات كاملة */}
+                {/* 3. زر إظهار / إخفاء السجل + عرض السجل مع تفاصيل التسويات مرتبة تحت بعضها */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -923,108 +1380,73 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                           لا توجد عمليات محفوظة في السجل حتى الآن.
                         </div>
                       ) : (
-                        <div className="space-y-3">
-                          {savedLog.map((rec) => {
-                            let runningRem = rec.receivedAmount;
-                            return (
-                              <div
-                                key={rec.id}
-                                className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-3">
-                                  <div className="text-xs sm:text-sm font-black text-slate-800 leading-relaxed">
-                                    المسؤول{' '}
-                                    <span className="text-blue-700">«{rec.responsibleName}»</span>{' '}
-                                    استلم مبلغ{' '}
-                                    <span
-                                      dir="ltr"
-                                      className="inline-block px-2 py-0.5 rounded bg-blue-100 text-blue-900 tabular-nums-clean"
-                                    >
-                                      {formatComputedAmount(rec.receivedAmount)}
-                                    </span>{' '}
-                                    {rec.receivedDate ? `بتاريخ ${rec.receivedDate} ` : ''}
-                                    وتبقى{' '}
-                                    <span
-                                      dir="ltr"
-                                      className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 tabular-nums-clean"
-                                    >
-                                      {formatComputedAmount(rec.remainingAmount)}
-                                    </span>{' '}
-                                    بتاريخ{' '}
-                                    <span className="text-indigo-700 tabular-nums-clean">
-                                      {rec.lastDate || '—'}
-                                    </span>
-                                  </div>
-
-                                  <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleEditFromLog(rec)}
-                                      className="px-2.5 py-1 text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <Edit2 size={13} />
-                                      <span>تعديل</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteFromLog(rec.id)}
-                                      className="px-2.5 py-1 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <Trash2 size={13} />
-                                      <span>حذف</span>
-                                    </button>
-                                  </div>
+                        <div className="flex flex-col space-y-3">
+                          {savedLog.map((rec) => (
+                            <div
+                              key={rec.id}
+                              className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="text-xs sm:text-sm font-black text-slate-800 leading-relaxed">
+                                  المسؤول{' '}
+                                  <span className="text-blue-700">«{rec.responsibleName}»</span>{' '}
+                                  استلم مبلغ{' '}
+                                  <span
+                                    dir="ltr"
+                                    className="inline-block px-2 py-0.5 rounded bg-blue-100 text-blue-900 tabular-nums-clean"
+                                  >
+                                    {formatComputedAmount(rec.receivedAmount)}
+                                  </span>{' '}
+                                  {rec.receivedDate ? `بتاريخ ${rec.receivedDate} ` : ''}
+                                  {rec.additionalReceivedAmount && rec.additionalReceivedAmount > 0 ? (
+                                    <>
+                                      (+ استلام إضافي{' '}
+                                      <span
+                                        dir="ltr"
+                                        className="inline-block px-2 py-0.5 rounded bg-sky-100 text-sky-900 tabular-nums-clean"
+                                      >
+                                        {formatComputedAmount(rec.additionalReceivedAmount)}
+                                      </span>
+                                      ){' '}
+                                    </>
+                                  ) : null}
+                                  وتبقى{' '}
+                                  <span
+                                    dir="ltr"
+                                    className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 tabular-nums-clean"
+                                  >
+                                    {formatComputedAmount(rec.remainingAmount)}
+                                  </span>{' '}
+                                  بتاريخ{' '}
+                                  <span className="text-indigo-700 tabular-nums-clean">
+                                    {rec.lastDate || '—'}
+                                  </span>
                                 </div>
 
-                                {/* تفاصيل التسويات داخل السجل */}
-                                {Array.isArray(rec.settlements) && rec.settlements.length > 0 && (
-                                  <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
-                                    <div className="text-[11px] font-black text-slate-600">
-                                      تفاصيل التسويات:
-                                    </div>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                      {rec.settlements.map((st, idx) => {
-                                        const stAmt = parseSplitAmount(
-                                          st.amountWhole,
-                                          st.amountFraction
-                                        );
-                                        runningRem = Math.round((runningRem - stAmt) * 100) / 100;
-                                        return (
-                                          <div
-                                            key={st.id || idx}
-                                            className="p-2.5 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700 flex flex-wrap items-center justify-between gap-2"
-                                          >
-                                            <div className="flex items-center gap-1.5">
-                                              <span className="font-black text-indigo-700">
-                                                {getSettlementTitle(idx)}:
-                                              </span>
-                                              <span
-                                                dir="ltr"
-                                                className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 font-black tabular-nums-clean"
-                                              >
-                                                {formatComputedAmount(stAmt)}
-                                              </span>
-                                              {st.date && (
-                                                <span className="text-[11px] text-slate-500 tabular-nums-clean">
-                                                  ({st.date})
-                                                </span>
-                                              )}
-                                            </div>
-                                            <div className="text-[11px] font-black text-emerald-700">
-                                              المتبقي:{' '}
-                                              <span dir="ltr" className="tabular-nums-clean">
-                                                {formatComputedAmount(runningRem)}
-                                              </span>
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                )}
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEditFromLog(rec)}
+                                    className="px-2.5 py-1 text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Edit2 size={13} />
+                                    <span>تعديل</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteFromLog(rec.id)}
+                                    className="px-2.5 py-1 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 size={13} />
+                                    <span>حذف</span>
+                                  </button>
+                                </div>
                               </div>
-                            );
-                          })}
+
+                              {/* تفاصيل التسويات مرتبة تحت بعضها عمودياً */}
+                              {renderRecordSettlementsVerticalList(rec)}
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -1032,7 +1454,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                 </div>
               </>
             ) : (
-              /* ==================== شاشة "السجل" الكاملة مع تفاصيل التسويات ==================== */
+              /* ==================== شاشة "السجل" الكاملة مع تفاصيل التسويات تحت بعضها ==================== */
               <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-4">
                   <div className="flex items-center gap-2.5">
@@ -1044,7 +1466,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                         سجل العهد المالية وتفاصيل التسويات
                       </h2>
                       <p className="text-xs font-bold text-slate-500">
-                        بيان المسؤولين والمبالغ المستلمة والتسويات التفصيلية والمتبقي وتواريخها
+                        بيان المسؤولين والمبالغ المستلمة والتسويات التفصيلية تحت بعضها والمتبقي وتواريخها
                       </p>
                     </div>
                   </div>
@@ -1064,119 +1486,84 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                     لا توجد عهد محفوظة في السجل حتى الآن.
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    {savedLog.map((rec, i) => {
-                      let runningRem = rec.receivedAmount;
-                      return (
-                        <div
-                          key={rec.id}
-                          className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-center gap-3">
-                              <span className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-800 font-black text-xs flex items-center justify-center tabular-nums-clean">
-                                {toEnglishDigits(i + 1)}
-                              </span>
-                              <div className="space-y-1">
-                                <div className="text-xs sm:text-sm font-black text-slate-900">
-                                  المسؤول{' '}
-                                  <span className="text-blue-700">«{rec.responsibleName}»</span>{' '}
-                                  استلم{' '}
-                                  <span
-                                    dir="ltr"
-                                    className="inline-block px-2 py-0.5 rounded bg-blue-100 text-blue-900 tabular-nums-clean"
-                                  >
-                                    {formatComputedAmount(rec.receivedAmount)}
-                                  </span>{' '}
-                                  {rec.receivedDate ? `بتاريخ ${rec.receivedDate} ` : ''}
-                                  وتبقى{' '}
-                                  <span
-                                    dir="ltr"
-                                    className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 tabular-nums-clean"
-                                  >
-                                    {formatComputedAmount(rec.remainingAmount)}
-                                  </span>{' '}
-                                  بتاريخ{' '}
-                                  <span className="text-indigo-700 tabular-nums-clean">
-                                    {rec.lastDate || rec.receivedDate || '—'}
-                                  </span>
-                                </div>
-                                <div className="text-[11px] font-bold text-slate-500">
-                                  {rec.track} • {rec.section} • إجمالي التسويات:{' '}
-                                  {formatComputedAmount(rec.totalSettledAmount)}
-                                </div>
+                  <div className="flex flex-col space-y-3">
+                    {savedLog.map((rec, i) => (
+                      <div
+                        key={rec.id}
+                        className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <span className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-800 font-black text-xs flex items-center justify-center tabular-nums-clean">
+                              {toEnglishDigits(i + 1)}
+                            </span>
+                            <div className="space-y-1">
+                              <div className="text-xs sm:text-sm font-black text-slate-900">
+                                المسؤول{' '}
+                                <span className="text-blue-700">«{rec.responsibleName}»</span>{' '}
+                                استلم{' '}
+                                <span
+                                  dir="ltr"
+                                  className="inline-block px-2 py-0.5 rounded bg-blue-100 text-blue-900 tabular-nums-clean"
+                                >
+                                  {formatComputedAmount(rec.receivedAmount)}
+                                </span>{' '}
+                                {rec.receivedDate ? `بتاريخ ${rec.receivedDate} ` : ''}
+                                {rec.additionalReceivedAmount && rec.additionalReceivedAmount > 0 ? (
+                                  <>
+                                    (+ استلام إضافي{' '}
+                                    <span
+                                      dir="ltr"
+                                      className="inline-block px-2 py-0.5 rounded bg-sky-100 text-sky-900 tabular-nums-clean"
+                                    >
+                                      {formatComputedAmount(rec.additionalReceivedAmount)}
+                                    </span>
+                                    ){' '}
+                                  </>
+                                ) : null}
+                                وتبقى{' '}
+                                <span
+                                  dir="ltr"
+                                  className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 tabular-nums-clean"
+                                >
+                                  {formatComputedAmount(rec.remainingAmount)}
+                                </span>{' '}
+                                بتاريخ{' '}
+                                <span className="text-indigo-700 tabular-nums-clean">
+                                  {rec.lastDate || rec.receivedDate || '—'}
+                                </span>
                               </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleEditFromLog(rec)}
-                                className="px-3 py-1.5 text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
-                              >
-                                <Edit2 size={13} />
-                                <span>تعديل</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteFromLog(rec.id)}
-                                className="px-3 py-1.5 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
-                              >
-                                <Trash2 size={13} />
-                                <span>حذف</span>
-                              </button>
+                              <div className="text-[11px] font-bold text-slate-500">
+                                {rec.track} • {rec.section} • إجمالي التسويات:{' '}
+                                {formatComputedAmount(rec.totalSettledAmount)}
+                              </div>
                             </div>
                           </div>
 
-                          {/* تفاصيل التسويات */}
-                          {Array.isArray(rec.settlements) && rec.settlements.length > 0 && (
-                            <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
-                              <div className="text-[11px] font-black text-slate-600">
-                                تفاصيل التسويات:
-                              </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                {rec.settlements.map((st, idx) => {
-                                  const stAmt = parseSplitAmount(
-                                    st.amountWhole,
-                                    st.amountFraction
-                                  );
-                                  runningRem = Math.round((runningRem - stAmt) * 100) / 100;
-                                  return (
-                                    <div
-                                      key={st.id || idx}
-                                      className="p-2.5 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700 flex flex-wrap items-center justify-between gap-2"
-                                    >
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="font-black text-indigo-700">
-                                          {getSettlementTitle(idx)}:
-                                        </span>
-                                        <span
-                                          dir="ltr"
-                                          className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 font-black tabular-nums-clean"
-                                        >
-                                          {formatComputedAmount(stAmt)}
-                                        </span>
-                                        {st.date && (
-                                          <span className="text-[11px] text-slate-500 tabular-nums-clean">
-                                            ({st.date})
-                                          </span>
-                                        )}
-                                      </div>
-                                      <div className="text-[11px] font-black text-emerald-700">
-                                        المتبقي:{' '}
-                                        <span dir="ltr" className="tabular-nums-clean">
-                                          {formatComputedAmount(runningRem)}
-                                        </span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleEditFromLog(rec)}
+                              className="px-3 py-1.5 text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit2 size={13} />
+                              <span>تعديل</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteFromLog(rec.id)}
+                              className="px-3 py-1.5 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 size={13} />
+                              <span>حذف</span>
+                            </button>
+                          </div>
                         </div>
-                      );
-                    })}
+
+                        {/* تفاصيل التسويات مرتبة تحت بعضها عمودياً */}
+                        {renderRecordSettlementsVerticalList(rec)}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

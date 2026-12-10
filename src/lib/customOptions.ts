@@ -102,7 +102,16 @@ export const DEFAULT_UNIFIED_STAGES = [
   'جميع المراحل'
 ];
 
-export const DEFAULT_BOYS_STAGES = DEFAULT_UNIFIED_STAGES;
+// فلترة خيارات المرحلة حسب القسم: عند اختيار القسم "بنين" لا تظهر مرحلة "تمهيدي" لأن البنين لا يوجد فيه التمهيدي
+export const filterStagesBySection = (stages: string[], sectionName: string): string[] => {
+  const sec = (sectionName || '').trim();
+  if (sec.includes('بنين') && !sec.includes('بنات')) {
+    return stages.filter((st) => !(st || '').includes('تمهيدي'));
+  }
+  return stages;
+};
+
+export const DEFAULT_BOYS_STAGES = DEFAULT_UNIFIED_STAGES.filter((st) => !st.includes('تمهيدي'));
 export const DEFAULT_GIRLS_STAGES = DEFAULT_UNIFIED_STAGES;
 
 // صفوف كل مرحلة
