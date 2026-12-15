@@ -18,6 +18,7 @@ import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { ManagedSelectField } from './ManagedSelectField';
 import { OptionManagerModal } from './OptionManagerModal';
 import { toEnglishDigits } from '../lib/arabicUtils';
+import { PerformanceTierBadge } from './PerformanceTierBadge';
 import {
   DEFAULT_TRACKS,
   DEFAULT_ADMIN_SECTIONS,
@@ -640,12 +641,15 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                         onManageClick={() => setManagingField('testType')}
                       />
 
-                      {/* 3. الدرجة (مدخل يدوي) */}
+                      {/* 3. الدرجة (مدخل يدوي مع تصنيف الأداء التلقائي) */}
                       <div className="space-y-1.5">
-                        <label className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-slate-800">
-                          <Award size={15} className="text-blue-600" />
-                          <span>الدرجة</span>
-                        </label>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <label className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-slate-800">
+                            <Award size={15} className="text-blue-600" />
+                            <span>الدرجة</span>
+                          </label>
+                          <PerformanceTierBadge value={score} />
+                        </div>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -774,7 +778,10 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                                 </span>
                               </td>
                               <td className="py-2.5 px-3 text-center font-black text-emerald-700 tabular-nums-clean">
-                                {rec.score || '-'}
+                                <div className="flex flex-col items-center gap-1">
+                                  <span>{rec.score || '-'}</span>
+                                  <PerformanceTierBadge value={rec.score} size="xs" />
+                                </div>
                               </td>
                               <td className="py-2.5 px-3 text-center font-black text-slate-800 tabular-nums-clean">
                                 {rec.educationDeptRank || rec.companyRankStatus || '-'}
@@ -974,7 +981,10 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                               </span>
                             </td>
                             <td className="py-2.5 px-3 text-center font-black text-emerald-700 tabular-nums-clean">
-                              {rec.score || '-'}
+                              <div className="flex flex-col items-center gap-1">
+                                <span>{rec.score || '-'}</span>
+                                <PerformanceTierBadge value={rec.score} size="xs" />
+                              </div>
                             </td>
                             <td className="py-2.5 px-3 text-center font-black text-slate-800 tabular-nums-clean">
                               {rec.educationDeptRank || rec.companyRankStatus || '-'}

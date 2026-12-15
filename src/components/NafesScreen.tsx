@@ -19,6 +19,7 @@ import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { ManagedSelectField } from './ManagedSelectField';
 import { OptionManagerModal } from './OptionManagerModal';
 import { toEnglishDigits } from '../lib/arabicUtils';
+import { PerformanceTierBadge } from './PerformanceTierBadge';
 import {
   DEFAULT_TRACKS,
   DEFAULT_ADMIN_SECTIONS,
@@ -149,13 +150,14 @@ const buildDecimalPercentageOptions = (): string[] => {
 
 const DEFAULT_PERCENTAGE_OPTIONS = buildDecimalPercentageOptions();
 
-// مكون إدخال/اختيار النسبة المئوية (يدعم الاختيار من القائمة المنسدلة للنسب العشرية أو كتابة أي نسبة عشرية مباشرة)
+// مكون إدخال/اختيار النسبة المئوية (يدعم الاختيار من القائمة المنسدلة للنسب العشرية أو كتابة أي نسبة عشرية مباشرة مع تصنيف الأداء التلقائي)
 export const DecimalPercentageField: React.FC<{
-  label: string;
+  label?: string;
   value: string;
   onChange: (val: string) => void;
   options: string[];
-}> = ({ label, value, onChange, options }) => {
+  compact?: boolean;
+}> = ({ label, value, onChange, options, compact = false }) => {
   // فصل الرقم الصحيح والكسر أو السماح بالاختيار المباشر والكتابة
   const cleanNumeric = value.replace('%', '').trim();
   const [intPart, decPart = ''] = cleanNumeric.split('.');
@@ -173,23 +175,32 @@ export const DecimalPercentageField: React.FC<{
 
   return (
     <div className="space-y-1.5">
-      <label className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-slate-800">
-        <Percent size={14} className="text-blue-600 shrink-0" />
-        <span>{label}</span>
-      </label>
+      {(label || value) && (
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          {label ? (
+            <label className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-slate-800">
+              <Percent size={14} className="text-blue-600 shrink-0" />
+              <span>{label}</span>
+            </label>
+          ) : (
+            <span className="text-[11px] font-extrabold text-slate-500">النسبة المئوية</span>
+          )}
+          <PerformanceTierBadge value={value} size={compact ? 'xs' : 'sm'} />
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+      <div className={compact ? 'space-y-2' : 'grid grid-cols-1 sm:grid-cols-12 gap-2 items-center'}>
         {/* اختيار النسبة من قائمة النسب العشرية */}
-        <div className="sm:col-span-7">
+        <div className={compact ? 'w-full' : 'sm:col-span-7'}>
           <select
             value={options.includes(value) ? value : ''}
             onChange={(e) => {
               if (e.target.value) onChange(e.target.value);
             }}
-            className="w-full py-2.5 px-3 bg-white border border-slate-300 focus:border-blue-600 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer tabular-nums-clean"
+            className="w-full py-2 px-2.5 bg-white border border-slate-300 focus:border-blue-600 rounded-xl text-xs font-bold text-slate-800 outline-none cursor-pointer tabular-nums-clean"
           >
             <option value="">
-              {value ? `النسبة المختارة: ${value}` : '-- اختر النسبة (أو عشرية) --'}
+              {value ? `المختار: ${value}` : '-- اختر النسبة --'}
             </option>
             {options.map((opt) => (
               <option key={opt} value={opt}>
@@ -201,7 +212,7 @@ export const DecimalPercentageField: React.FC<{
 
         {/* مستطيل مقسوم لنسبة صحيحة وكسر عشري لإدخال أي نسبة عشرية بسهولة */}
         <div
-          className="sm:col-span-5 flex items-center bg-slate-50 border border-slate-300 focus-within:border-blue-600 rounded-xl overflow-hidden shadow-2xs"
+          className={`${compact ? 'w-full' : 'sm:col-span-5'} flex items-center bg-slate-50 border border-slate-300 focus-within:border-blue-600 rounded-xl overflow-hidden shadow-2xs`}
           dir="ltr"
         >
           <input
@@ -1009,20 +1020,24 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                                     <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200">
                                       المختبرين: <strong>{rec.testedStudents || '-'}</strong>
                                     </span>
-                                    <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-black">
-                                      النسبة العامة: {rec.generalPercentage}
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-black">
+                                      <span>النسبة العامة: {rec.generalPercentage}</span>
+                                      <PerformanceTierBadge value={rec.generalPercentage} size="xs" />
                                     </span>
                                   </div>
                                 ) : (
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-900 border border-blue-200">
-                                      رياضيات: <strong>{rec.mathPercentage}</strong>
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-900 border border-blue-200">
+                                      <span>رياضيات: <strong>{rec.mathPercentage}</strong></span>
+                                      <PerformanceTierBadge value={rec.mathPercentage} size="xs" />
                                     </span>
-                                    <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-200">
-                                      علوم: <strong>{rec.sciencePercentage}</strong>
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-200">
+                                      <span>علوم: <strong>{rec.sciencePercentage}</strong></span>
+                                      <PerformanceTierBadge value={rec.sciencePercentage} size="xs" />
                                     </span>
-                                    <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200">
-                                      لغة عربية: <strong>{rec.arabicPercentage}</strong>
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200">
+                                      <span>لغة عربية: <strong>{rec.arabicPercentage}</strong></span>
+                                      <PerformanceTierBadge value={rec.arabicPercentage} size="xs" />
                                     </span>
                                   </div>
                                 )}
@@ -1204,20 +1219,24 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                                   <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200">
                                     المختبرين: <strong>{rec.testedStudents || '-'}</strong>
                                   </span>
-                                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-black">
-                                    النسبة العامة: {rec.generalPercentage}
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-black">
+                                    <span>النسبة العامة: {rec.generalPercentage}</span>
+                                    <PerformanceTierBadge value={rec.generalPercentage} size="xs" />
                                   </span>
                                 </div>
                               ) : (
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-900 border border-blue-200">
-                                    رياضيات: <strong>{rec.mathPercentage}</strong>
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-900 border border-blue-200">
+                                    <span>رياضيات: <strong>{rec.mathPercentage}</strong></span>
+                                    <PerformanceTierBadge value={rec.mathPercentage} size="xs" />
                                   </span>
-                                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-200">
-                                    علوم: <strong>{rec.sciencePercentage}</strong>
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-200">
+                                    <span>علوم: <strong>{rec.sciencePercentage}</strong></span>
+                                    <PerformanceTierBadge value={rec.sciencePercentage} size="xs" />
                                   </span>
-                                  <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200">
-                                    لغة عربية: <strong>{rec.arabicPercentage}</strong>
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200">
+                                    <span>لغة عربية: <strong>{rec.arabicPercentage}</strong></span>
+                                    <PerformanceTierBadge value={rec.arabicPercentage} size="xs" />
                                   </span>
                                 </div>
                               )}
