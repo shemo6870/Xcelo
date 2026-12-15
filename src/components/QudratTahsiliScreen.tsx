@@ -27,7 +27,12 @@ import {
   saveCustomOptions,
   fetchCustomOptionsFromFirestore
 } from '../lib/customOptions';
-import { getYearScopedStorageKey } from '../lib/api';
+import {
+  getYearScopedStorageKey,
+  db,
+  sanitizeForFirestore
+} from '../lib/api';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 
 interface QudratTahsiliScreenProps {
   onBack: () => void;
@@ -40,6 +45,7 @@ export interface QudratTahsiliRecord {
   id: string;
   complexName: string;
   academicYear: string;
+  resultEntryYear: string;
   track: string;
   section: string;
   stage: string;
@@ -54,6 +60,15 @@ export interface QudratTahsiliRecord {
   kingdomRankStatus?: string;
   createdAt: string;
 }
+
+const DEFAULT_RESULT_ENTRY_YEAR_OPTIONS = [
+  '2024/2025',
+  '2025/2026',
+  '2026/2027',
+  '2027/2028',
+  '2028/2029',
+  '2029/2030'
+];
 
 const DEFAULT_TOP_SCHOOLS_OPTIONS = [
   'داخل قائمة المدارس الأعلى أداء',
@@ -86,6 +101,9 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
   const [topSchoolsOptions, setTopSchoolsOptions] = useState<string[]>(() =>
     loadCustomOptions('custom_qudrat_top_schools_v1', DEFAULT_TOP_SCHOOLS_OPTIONS)
   );
+  const [resultEntryYearOptions, setResultEntryYearOptions] = useState<string[]>(() =>
+    loadCustomOptions('custom_qudrat_result_years_v1', DEFAULT_RESULT_ENTRY_YEAR_OPTIONS)
+  );
 
   useEffect(() => {
     fetchCustomOptionsFromFirestore('custom_tracks_v2', DEFAULT_TRACKS).then(setTrackOptions);
@@ -97,6 +115,10 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
     fetchCustomOptionsFromFirestore('custom_qudrat_top_schools_v1', DEFAULT_TOP_SCHOOLS_OPTIONS).then(
       setTopSchoolsOptions
     );
+    fetchCustomOptionsFromFirestore(
+      'custom_qudrat_result_years_v1',
+      DEFAULT_RESULT_ENTRY_YEAR_OPTIONS
+    ).then(setResultEntryYearOptions);
   }, []);
 
   // الاختيارات العليا قبل الضغط على OK: المسار، القسم، المرحلة فقط
@@ -131,6 +153,19 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
     }
   }, [visibleStageOptions, stage]);
 
+  // عام إدخال النتيجة (بعد المرحلة)
+  const [resultEntryYear, setResultEntryYear] = useState<string>(() =>
+    resultEntryYearOptions.includes(academicYear)
+      ? academicYear
+      : resultEntryYearOptions[0] || '2025/2026'
+  );
+
+  useEffect(() => {
+    if (!editingRecordId && resultEntryYearOptions.includes(academicYear)) {
+      setResultEntryYear(academicYear);
+    }
+  }, [academicYear, resultEntryYearOptions]);
+
   // حالة الضغط على زر OK لإظهار حقول الإدخال التفصيلية بالأسفل
   const [isConfirmed, setIsConfirmed] = useState<boolean>(false);
 
@@ -157,9 +192,10 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
   const [filterSection, setFilterSection] = useState<string>('الكل');
   const [filterStage, setFilterStage] = useState<string>('الكل');
   const [filterTestType, setFilterTestType] = useState<string>('الكل');
+  const [filterResultYear, setFilterResultYear] = useState<string>('الكل');
 
   const [managingField, setManagingField] = useState<
-    'track' | 'section' | 'stage' | 'testType' | 'topSchools' | null
+    'track' | 'section' | 'stage' | 'resultEntryYear' | 'testType' | 'topSchools' | null
   >(null);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -170,37 +206,118 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
     }, 3000);
   };
 
-  // تخزين سجلات القدرات والتحصيلي
-  const storageKey = useMemo(
-    () => getYearScopedStorageKey(`qudrat_tahsili_records_v1_${complexName}`, academicYear),
-    [complexName, academicYear]
+  // تخزين موحد على مستوى المجمع مع دعم الترحيل من المفاتيح القديمة المرتبطة بالعام
+  const complexStorageKey = useMemo(
+    () => `qudrat_tahsili_records_all_v2_${complexName}`,
+    [complexName]
   );
 
-  const loadSavedRecords = (): QudratTahsiliRecord[] => {
+  const firestoreDocId = useMemo(
+    () => `qudrat_${(complexName || 'default').trim().replace(/[\/\s]+/g, '_')}`,
+    [complexName]
+  );
+
+  const loadAllComplexRecords = (): QudratTahsiliRecord[] => {
+    const map = new Map<string, QudratTahsiliRecord>();
+    const addItems = (items: any[], fallbackYear?: string) => {
+      if (!Array.isArray(items)) return;
+      items.forEach((raw) => {
+        if (!raw || !raw.id) return;
+        const normalized: QudratTahsiliRecord = {
+          ...raw,
+          resultEntryYear: raw.resultEntryYear || raw.academicYear || fallbackYear || academicYear
+        };
+        if (!map.has(normalized.id)) {
+          map.set(normalized.id, normalized);
+        }
+      });
+    };
+
     try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
+      const rawAll = localStorage.getItem(complexStorageKey);
+      if (rawAll) addItems(JSON.parse(rawAll));
     } catch {}
-    return [];
+
+    // ترحيل السجلات القديمة المحفوظة بمفاتيح سنوية منفصلة
+    const candidateYears = Array.from(
+      new Set([...DEFAULT_RESULT_ENTRY_YEAR_OPTIONS, academicYear])
+    );
+    candidateYears.forEach((yr) => {
+      try {
+        const legacyKey = getYearScopedStorageKey(`qudrat_tahsili_records_v1_${complexName}`, yr);
+        const rawLegacy = localStorage.getItem(legacyKey);
+        if (rawLegacy) addItems(JSON.parse(rawLegacy), yr);
+      } catch {}
+    });
+
+    return Array.from(map.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
   };
 
-  const [savedRecords, setSavedRecords] = useState<QudratTahsiliRecord[]>(() =>
-    loadSavedRecords()
+  const [allComplexRecords, setAllComplexRecords] = useState<QudratTahsiliRecord[]>(() =>
+    loadAllComplexRecords()
   );
 
   useEffect(() => {
-    setSavedRecords(loadSavedRecords());
-  }, [storageKey]);
+    const localList = loadAllComplexRecords();
+    setAllComplexRecords(localList);
 
-  const persistRecords = (nextList: QudratTahsiliRecord[]) => {
-    setSavedRecords(nextList);
+    let cancelled = false;
+    getDoc(doc(db, 'qudrat_tahsili_records', firestoreDocId))
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const remoteRecords = snap.data()?.records;
+        if (!Array.isArray(remoteRecords)) return;
+        const map = new Map<string, QudratTahsiliRecord>();
+        localList.forEach((r) => map.set(r.id, r));
+        remoteRecords.forEach((r: any) => {
+          if (r && r.id) {
+            map.set(r.id, {
+              ...r,
+              resultEntryYear: r.resultEntryYear || r.academicYear || academicYear
+            });
+          }
+        });
+        const merged = Array.from(map.values()).sort((a, b) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+        setAllComplexRecords(merged);
+        try {
+          localStorage.setItem(complexStorageKey, JSON.stringify(merged));
+        } catch {}
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [complexStorageKey, firestoreDocId]);
+
+  const persistAllRecords = (nextList: QudratTahsiliRecord[]) => {
+    setAllComplexRecords(nextList);
     try {
-      localStorage.setItem(storageKey, JSON.stringify(nextList));
+      localStorage.setItem(complexStorageKey, JSON.stringify(nextList));
     } catch {}
+    setDoc(
+      doc(db, 'qudrat_tahsili_records', firestoreDocId),
+      sanitizeForFirestore({
+        complexName,
+        records: nextList,
+        updatedAt: new Date().toISOString()
+      }),
+      { merge: true }
+    ).catch(() => {});
   };
+
+  // السجلات الظاهرة للعام الدراسي المحدد في الشريط العلوي (تشمل السجلات التي عام إدخال نتيجتها يطابق العام أو أُضيفت فيه)
+  const savedRecords = useMemo(() => {
+    return allComplexRecords.filter(
+      (r) =>
+        (r.resultEntryYear || r.academicYear) === academicYear ||
+        r.academicYear === academicYear
+    );
+  }, [allComplexRecords, academicYear]);
 
   // عند الضغط على OK
   const handleConfirmOk = () => {
@@ -213,6 +330,7 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
       id: editingRecordId || `qudrat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       complexName,
       academicYear,
+      resultEntryYear: resultEntryYear || academicYear,
       track,
       section,
       stage,
@@ -227,14 +345,14 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
 
     let nextList: QudratTahsiliRecord[];
     if (editingRecordId) {
-      nextList = savedRecords.map((r) => (r.id === editingRecordId ? newRecord : r));
+      nextList = allComplexRecords.map((r) => (r.id === editingRecordId ? newRecord : r));
       showToast('تم تحديث السجل في السجلات بنجاح');
     } else {
-      nextList = [newRecord, ...savedRecords];
-      showToast('تم حفظ وتسجيل البيانات في السجلات بنجاح');
+      nextList = [newRecord, ...allComplexRecords];
+      showToast(`تم حفظ وتسجيل البيانات (عام ${toEnglishDigits(newRecord.resultEntryYear)}) في السجلات بنجاح`);
     }
 
-    persistRecords(nextList);
+    persistAllRecords(nextList);
     setEditingRecordId(null);
     setMinistryCode('');
     setScore('');
@@ -246,6 +364,7 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
     setTrack(rec.track);
     setSection(rec.section);
     setStage(rec.stage);
+    setResultEntryYear(rec.resultEntryYear || rec.academicYear || resultEntryYearOptions[0] || '2025/2026');
     setMinistryCode(rec.ministryCode || '');
     setTestType(rec.testType || testTypeOptions[0] || 'قدرات');
     setScore(rec.score || '');
@@ -260,8 +379,8 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
   };
 
   const handleDeleteRecord = (id: string) => {
-    const nextList = savedRecords.filter((r) => r.id !== id);
-    persistRecords(nextList);
+    const nextList = allComplexRecords.filter((r) => r.id !== id);
+    persistAllRecords(nextList);
     if (editingRecordId === id) {
       setEditingRecordId(null);
     }
@@ -270,13 +389,20 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
 
   // السجلات المفلترة في شاشة السجلات
   const filteredRecords = useMemo(() => {
-    return savedRecords.filter((r) => {
+    const sourceList = filterResultYear === 'الكل' ? savedRecords : allComplexRecords;
+    return sourceList.filter((r) => {
       if (filterSection !== 'الكل' && r.section !== filterSection) return false;
       if (filterStage !== 'الكل' && r.stage !== filterStage) return false;
       if (filterTestType !== 'الكل' && r.testType !== filterTestType) return false;
+      if (
+        filterResultYear !== 'الكل' &&
+        (r.resultEntryYear || r.academicYear) !== filterResultYear
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [savedRecords, filterSection, filterStage, filterTestType]);
+  }, [savedRecords, allComplexRecords, filterSection, filterStage, filterTestType, filterResultYear]);
 
   const modalContent = (
     <div
@@ -303,6 +429,8 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
               ? 'إدارة خيارات القسم'
               : managingField === 'stage'
               ? 'إدارة خيارات المرحلة'
+              : managingField === 'resultEntryYear'
+              ? 'إدارة خيارات عام إدخال النتيجة'
               : managingField === 'testType'
               ? 'إدارة خيارات نوع الاختبار'
               : 'إدارة خيارات قائمة المدارس الأعلى أداء'
@@ -314,6 +442,8 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
               ? sectionOptions
               : managingField === 'stage'
               ? stageOptions
+              : managingField === 'resultEntryYear'
+              ? resultEntryYearOptions
               : managingField === 'testType'
               ? testTypeOptions
               : topSchoolsOptions
@@ -332,6 +462,10 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
               saveCustomOptions('custom_stages_v2', newOpts);
               const filteredNew = filterStagesBySection(newOpts, section);
               if (!filteredNew.includes(stage)) setStage(filteredNew[0] || '');
+            } else if (managingField === 'resultEntryYear') {
+              setResultEntryYearOptions(newOpts);
+              saveCustomOptions('custom_qudrat_result_years_v1', newOpts);
+              if (!newOpts.includes(resultEntryYear)) setResultEntryYear(newOpts[0] || '');
             } else if (managingField === 'testType') {
               setTestTypeOptions(newOpts);
               saveCustomOptions('custom_qudrat_test_types_v1', newOpts);
@@ -404,9 +538,9 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
           <div className="max-w-5xl mx-auto space-y-5">
             {!showRecordsView ? (
               <>
-                {/* 1. الجزء الأول: المسار، القسم، المرحلة فقط + زر OK */}
+                {/* 1. الجزء الأول: المسار، القسم، المرحلة، عام إدخال النتيجة + زر OK */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
                     <ManagedSelectField
                       label="المسار"
                       value={track}
@@ -434,6 +568,15 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                       onManageClick={() => setManagingField('stage')}
                     />
 
+                    <ManagedSelectField
+                      label="عام إدخال النتيجة"
+                      value={resultEntryYear}
+                      onChange={setResultEntryYear}
+                      options={resultEntryYearOptions}
+                      isAdmin={isAdmin}
+                      onManageClick={() => setManagingField('resultEntryYear')}
+                    />
+
                     {/* زر OK */}
                     <div>
                       <button
@@ -458,6 +601,9 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                         </span>
                         <span className="text-xs font-extrabold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
                           {track} • {section} • {stage}
+                        </span>
+                        <span className="text-xs font-extrabold px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 tabular-nums-clean">
+                          عام إدخال النتيجة: {toEnglishDigits(resultEntryYear)}
                         </span>
                       </div>
 
@@ -589,6 +735,7 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                           <tr className="bg-slate-100 text-slate-700 font-black border-b border-slate-200">
                             <th className="py-2.5 px-3 text-center">#</th>
                             <th className="py-2.5 px-3">المسار / القسم / المرحلة</th>
+                            <th className="py-2.5 px-3 text-center">عام إدخال النتيجة</th>
                             <th className="py-2.5 px-3 text-center">الرقم الوزاري</th>
                             <th className="py-2.5 px-3 text-center">نوع الاختبار</th>
                             <th className="py-2.5 px-3 text-center">الدرجة</th>
@@ -606,6 +753,11 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                               </td>
                               <td className="py-2.5 px-3 font-bold text-slate-800">
                                 {rec.track} • {rec.section} • {rec.stage}
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black tabular-nums-clean">
+                                  {toEnglishDigits(rec.resultEntryYear || rec.academicYear || '-')}
+                                </span>
                               </td>
                               <td className="py-2.5 px-3 text-center font-black text-slate-900 tabular-nums-clean">
                                 {rec.ministryCode || '-'}
@@ -696,7 +848,7 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                     <span>فلترة السجلات:</span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div className="space-y-1">
                       <label className="block text-xs font-extrabold text-slate-600">
                         القسم
@@ -750,6 +902,24 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                         ))}
                       </select>
                     </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-extrabold text-slate-600">
+                        عام إدخال النتيجة
+                      </label>
+                      <select
+                        value={filterResultYear}
+                        onChange={(e) => setFilterResultYear(e.target.value)}
+                        className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer tabular-nums-clean"
+                      >
+                        <option value="الكل">العام الحالي ({toEnglishDigits(academicYear)})</option>
+                        {resultEntryYearOptions.map((yr) => (
+                          <option key={yr} value={yr}>
+                            {toEnglishDigits(yr)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
 
@@ -765,6 +935,7 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                         <tr className="bg-slate-100 text-slate-700 font-black border-b border-slate-200">
                           <th className="py-2.5 px-3 text-center">#</th>
                           <th className="py-2.5 px-3">المسار / القسم / المرحلة</th>
+                          <th className="py-2.5 px-3 text-center">عام إدخال النتيجة</th>
                           <th className="py-2.5 px-3 text-center">الرقم الوزاري</th>
                           <th className="py-2.5 px-3 text-center">نوع الاختبار</th>
                           <th className="py-2.5 px-3 text-center">الدرجة</th>
@@ -782,6 +953,11 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
                             </td>
                             <td className="py-2.5 px-3 font-bold text-slate-800">
                               {rec.track} • {rec.section} • {rec.stage}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black tabular-nums-clean">
+                                {toEnglishDigits(rec.resultEntryYear || rec.academicYear || '-')}
+                              </span>
                             </td>
                             <td className="py-2.5 px-3 text-center font-black text-slate-900 tabular-nums-clean">
                               {rec.ministryCode || '-'}

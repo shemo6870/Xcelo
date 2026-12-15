@@ -1014,21 +1014,64 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     showToast('تم حذف العهدة من السجل');
   };
 
-  // عرض تفاصيل التسويات والاستلامات الإضافية داخل السجل مرتبة كلها تحت بعضها عمودياً
+  // عرض تفاصيل الاستلام الأول والتسويات والاستلامات الإضافية داخل السجل مرتبة تحت بعضها عمودياً مع التاريخ والمرفقات بعد المتبقي
   const renderRecordSettlementsVerticalList = (rec: FinancialCustodyRecord) => {
-    if (!Array.isArray(rec.settlements) || rec.settlements.length === 0) {
-      return null;
-    }
-
+    const settlementsList = Array.isArray(rec.settlements) ? rec.settlements : [];
     let runningRem = rec.receivedAmount;
 
     return (
       <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
         <div className="text-xs font-black text-slate-700">
-          تفاصيل التسويات والاستلامات (مرتبة تحت بعضها):
+          تفاصيل الاستلامات والتسويات والمرفقات:
         </div>
         <div className="flex flex-col space-y-2">
-          {rec.settlements.map((st, idx) => {
+          {/* سطر الاستلام الأول (بداية العهدة) */}
+          <div className="w-full p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs sm:text-sm font-bold text-blue-950 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-black text-blue-800">الاستلام الأول:</span>
+              <span
+                dir="ltr"
+                className="px-2.5 py-0.5 rounded-lg bg-white text-blue-900 border border-blue-300 font-black tabular-nums-clean"
+              >
+                {formatComputedAmount(rec.receivedAmount)}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/80 text-blue-800 border border-blue-200 text-xs font-bold tabular-nums-clean">
+                <Calendar size={12} className="text-blue-600 shrink-0" />
+                <span>التاريخ: {rec.receivedDate || '—'}</span>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black">
+              <div className="flex items-center gap-1.5 text-emerald-700">
+                <span>المتبقي:</span>
+                <span
+                  dir="ltr"
+                  className="px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 tabular-nums-clean"
+                >
+                  {formatComputedAmount(rec.receivedAmount)}
+                </span>
+              </div>
+
+              {rec.receivedAttachment ? (
+                <button
+                  type="button"
+                  onClick={() => setPreviewAttachment(rec.receivedAttachment!)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-black transition-all cursor-pointer shadow-2xs"
+                  title={rec.receivedAttachment.name}
+                >
+                  <Paperclip size={12} />
+                  <span>المرفق: مستند الاستلام</span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-400 border border-slate-200 text-[11px] font-bold">
+                  <Paperclip size={11} />
+                  <span>بدون مرفق</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {settlementsList.map((st, idx) => {
             const balanceBeforeSt = runningRem;
             const stAmt = parseSplitAmount(st.amountWhole, st.amountFraction);
             const remAfterSt = Math.round((balanceBeforeSt - stAmt) * 100) / 100;
@@ -1052,32 +1095,39 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                     >
                       {formatComputedAmount(stAmt)}
                     </span>
-                    {st.date && (
-                      <span className="text-xs text-slate-500 font-bold tabular-nums-clean">
-                        بتاريخ {st.date}
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-50 text-slate-600 border border-slate-200 text-xs font-bold tabular-nums-clean">
+                      <Calendar size={12} className="text-indigo-500 shrink-0" />
+                      <span>التاريخ: {st.date || '—'}</span>
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black">
+                    <div className="flex items-center gap-1.5 text-emerald-700">
+                      <span>المتبقي:</span>
+                      <span
+                        dir="ltr"
+                        className="px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 tabular-nums-clean"
+                      >
+                        {formatComputedAmount(remAfterSt)}
                       </span>
-                    )}
-                    {st.attachment && (
+                    </div>
+
+                    {st.attachment ? (
                       <button
                         type="button"
                         onClick={() => setPreviewAttachment(st.attachment!)}
-                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-black cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black transition-all cursor-pointer shadow-2xs"
                         title={st.attachment.name}
                       >
                         <Paperclip size={12} />
-                        <span>عرض المستند</span>
+                        <span>المرفق: مستند الإيصال</span>
                       </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-400 border border-slate-200 text-[11px] font-bold">
+                        <Paperclip size={11} />
+                        <span>بدون مرفق</span>
+                      </span>
                     )}
-                  </div>
-
-                  <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-emerald-700">
-                    <span>المتبقي:</span>
-                    <span
-                      dir="ltr"
-                      className="px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 tabular-nums-clean"
-                    >
-                      {formatComputedAmount(remAfterSt)}
-                    </span>
                   </div>
                 </div>
 
@@ -1106,32 +1156,39 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                         >
                           {formatComputedAmount(rcpAmt)}
                         </span>
-                        {rcp.date && (
-                          <span className="text-xs text-sky-700 font-bold tabular-nums-clean">
-                            بتاريخ {rcp.date}
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/85 text-sky-800 border border-sky-200 text-xs font-bold tabular-nums-clean">
+                          <Calendar size={12} className="text-sky-600 shrink-0" />
+                          <span>التاريخ: {rcp.date || '—'}</span>
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black">
+                        <div className="flex items-center gap-1.5 text-blue-800">
+                          <span>المتبقي (بعد الاستلام):</span>
+                          <span
+                            dir="ltr"
+                            className="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white tabular-nums-clean"
+                          >
+                            {formatComputedAmount(newTotalRem)}
                           </span>
-                        )}
-                        {rcp.attachment && (
+                        </div>
+
+                        {rcp.attachment ? (
                           <button
                             type="button"
                             onClick={() => setPreviewAttachment(rcp.attachment!)}
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white hover:bg-sky-100 text-sky-800 border border-sky-300 text-[11px] font-black cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-black transition-all cursor-pointer shadow-2xs"
                             title={rcp.attachment.name}
                           >
                             <Paperclip size={12} />
-                            <span>عرض المستند</span>
+                            <span>المرفق: مستند الاستلام</span>
                           </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/70 text-slate-400 border border-sky-200 text-[11px] font-bold">
+                            <Paperclip size={11} />
+                            <span>بدون مرفق</span>
+                          </span>
                         )}
-                      </div>
-
-                      <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-blue-800">
-                        <span>المبلغ الإجمالي بعد الاستلام:</span>
-                        <span
-                          dir="ltr"
-                          className="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white tabular-nums-clean"
-                        >
-                          {formatComputedAmount(newTotalRem)}
-                        </span>
                       </div>
                     </div>
                   );
@@ -1766,51 +1823,10 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                               className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-3">
-                                <div className="text-xs sm:text-sm font-black text-slate-800 leading-relaxed">
-                                  المسؤول{' '}
-                                  <span className="text-blue-700">«{rec.responsibleName}»</span>{' '}
-                                  استلم مبلغ{' '}
-                                  <span
-                                    dir="ltr"
-                                    className="inline-block px-2 py-0.5 rounded bg-blue-100 text-blue-900 tabular-nums-clean"
-                                  >
-                                    {formatComputedAmount(rec.receivedAmount)}
-                                  </span>{' '}
-                                  {rec.receivedDate ? `بتاريخ ${rec.receivedDate} ` : ''}
-                                  {rec.additionalReceivedAmount && rec.additionalReceivedAmount > 0 ? (
-                                    <>
-                                      (+ استلام إضافي{' '}
-                                      <span
-                                        dir="ltr"
-                                        className="inline-block px-2 py-0.5 rounded bg-sky-100 text-sky-900 tabular-nums-clean"
-                                      >
-                                        {formatComputedAmount(rec.additionalReceivedAmount)}
-                                      </span>
-                                      ){' '}
-                                    </>
-                                  ) : null}
-                                  وتبقى{' '}
-                                  <span
-                                    dir="ltr"
-                                    className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 tabular-nums-clean"
-                                  >
-                                    {formatComputedAmount(rec.remainingAmount)}
-                                  </span>{' '}
-                                  بتاريخ{' '}
-                                  <span className="text-indigo-700 tabular-nums-clean">
-                                    {rec.lastDate || '—'}
-                                  </span>
-                                  {rec.receivedAttachment && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setPreviewAttachment(rec.receivedAttachment!)}
-                                      className="mr-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-black cursor-pointer align-middle"
-                                      title={rec.receivedAttachment.name}
-                                    >
-                                      <Paperclip size={12} />
-                                      <span>مستند الاستلام الأول</span>
-                                    </button>
-                                  )}
+                                <div className="flex items-center gap-2 text-sm sm:text-base font-black text-slate-900">
+                                  <UserCheck size={17} className="text-blue-600 shrink-0" />
+                                  <span>المسؤول:</span>
+                                  <span className="text-blue-700">«{rec.responsibleName}»</span>
                                 </div>
 
                                 <div className="flex items-center gap-1.5">
@@ -1887,57 +1903,10 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                             <span className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-800 font-black text-xs flex items-center justify-center tabular-nums-clean">
                               {toEnglishDigits(i + 1)}
                             </span>
-                            <div className="space-y-1">
-                              <div className="text-xs sm:text-sm font-black text-slate-900">
-                                المسؤول{' '}
-                                <span className="text-blue-700">«{rec.responsibleName}»</span>{' '}
-                                استلم{' '}
-                                <span
-                                  dir="ltr"
-                                  className="inline-block px-2 py-0.5 rounded bg-blue-100 text-blue-900 tabular-nums-clean"
-                                >
-                                  {formatComputedAmount(rec.receivedAmount)}
-                                </span>{' '}
-                                {rec.receivedDate ? `بتاريخ ${rec.receivedDate} ` : ''}
-                                {rec.additionalReceivedAmount && rec.additionalReceivedAmount > 0 ? (
-                                  <>
-                                    (+ استلام إضافي{' '}
-                                    <span
-                                      dir="ltr"
-                                      className="inline-block px-2 py-0.5 rounded bg-sky-100 text-sky-900 tabular-nums-clean"
-                                    >
-                                      {formatComputedAmount(rec.additionalReceivedAmount)}
-                                    </span>
-                                    ){' '}
-                                  </>
-                                ) : null}
-                                وتبقى{' '}
-                                <span
-                                  dir="ltr"
-                                  className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 tabular-nums-clean"
-                                >
-                                  {formatComputedAmount(rec.remainingAmount)}
-                                </span>{' '}
-                                بتاريخ{' '}
-                                <span className="text-indigo-700 tabular-nums-clean">
-                                  {rec.lastDate || rec.receivedDate || '—'}
-                                </span>
-                                {rec.receivedAttachment && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewAttachment(rec.receivedAttachment!)}
-                                    className="mr-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-black cursor-pointer align-middle"
-                                    title={rec.receivedAttachment.name}
-                                  >
-                                    <Paperclip size={12} />
-                                    <span>مستند الاستلام الأول</span>
-                                  </button>
-                                )}
-                              </div>
-                              <div className="text-[11px] font-bold text-slate-500">
-                                {rec.track} • {rec.section} • إجمالي التسويات:{' '}
-                                {formatComputedAmount(rec.totalSettledAmount)}
-                              </div>
+                            <div className="flex items-center gap-2 text-sm sm:text-base font-black text-slate-900">
+                              <UserCheck size={17} className="text-blue-600 shrink-0" />
+                              <span>المسؤول:</span>
+                              <span className="text-blue-700">«{rec.responsibleName}»</span>
                             </div>
                           </div>
 

@@ -28,7 +28,12 @@ import {
   saveCustomOptions,
   fetchCustomOptionsFromFirestore
 } from '../lib/customOptions';
-import { getYearScopedStorageKey } from '../lib/api';
+import {
+  getYearScopedStorageKey,
+  db,
+  sanitizeForFirestore
+} from '../lib/api';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 
 interface NafesScreenProps {
   onBack: () => void;
@@ -43,6 +48,8 @@ export interface NafesRecord {
   id: string;
   complexName: string;
   academicYear: string;
+  testYear: string; // عام الاختبار (مثلاً 2025 أو 2026) — يُربط تلقائياً بالعام المختار قبل فتح بطاقة نافس
+  enteredInAcademicYear?: string;
   track: string;
   section: string;
   stage: string;
@@ -58,6 +65,44 @@ export interface NafesRecord {
   arabicPercentage?: string;
   createdAt: string;
 }
+
+const DEFAULT_TEST_YEAR_OPTIONS = [
+  '2022',
+  '2023',
+  '2024',
+  '2025',
+  '2026',
+  '2027',
+  '2028',
+  '2029',
+  '2030'
+];
+
+const KNOWN_ACADEMIC_YEARS = [
+  '2024/2025',
+  '2025/2026',
+  '2026/2027',
+  '2027/2028',
+  '2028/2029',
+  '2029/2030'
+];
+
+const extractStartYear = (yr?: string): string => {
+  const clean = toEnglishDigits((yr || '').trim());
+  const match = clean.match(/\d{4}/);
+  return match ? match[0] : '2026';
+};
+
+const testYearToAcademicYear = (ty: string): string => {
+  const clean = toEnglishDigits((ty || '').trim());
+  if (/^\d{4}\/\d{4}$/.test(clean)) return clean;
+  const match = clean.match(/^\d{4}$/);
+  if (match) {
+    const start = parseInt(match[0], 10);
+    return `${start}/${start + 1}`;
+  }
+  return clean;
+};
 
 const DEFAULT_GRADES_BY_STAGE: Record<string, string[]> = {
   تمهيدي: ['التمهيدي'],
@@ -207,7 +252,10 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
   const [gradeOptions, setGradeOptions] = useState<string[]>(() =>
     loadCustomOptions('custom_nafes_grades_v1', ALL_DEFAULT_GRADES)
   );
-  const [percentageOptions, setPercentageOptions] = useState<string[]>(() =>
+  const [testYearOptions, setTestYearOptions] = useState<string[]>(() =>
+    loadCustomOptions('custom_nafes_test_years_v1', DEFAULT_TEST_YEAR_OPTIONS)
+  );
+  const [percentageOptions] = useState<string[]>(() =>
     loadCustomOptions('custom_decimal_percentages_v1', DEFAULT_PERCENTAGE_OPTIONS)
   );
 
@@ -216,6 +264,9 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
     fetchCustomOptionsFromFirestore('custom_sections_v2', DEFAULT_ADMIN_SECTIONS).then(setSectionOptions);
     fetchCustomOptionsFromFirestore('custom_stages_v2', DEFAULT_UNIFIED_STAGES).then(setStageOptions);
     fetchCustomOptionsFromFirestore('custom_nafes_grades_v1', ALL_DEFAULT_GRADES).then(setGradeOptions);
+    fetchCustomOptionsFromFirestore('custom_nafes_test_years_v1', DEFAULT_TEST_YEAR_OPTIONS).then(
+      setTestYearOptions
+    );
   }, []);
 
   // الاختيارات العليا: المسار، القسم، المرحلة، الصف، ونوع العرض (عام / تفصيلي)
@@ -261,6 +312,10 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
     }
   }, [visibleGradeOptions, grade]);
 
+  // عام الاختبار (يرتبط افتراضياً بالعام الدراسي المختار من الشريط العلوي، مثلاً 2025/2026 -> 2025)
+  const activeTopBarTestYear = useMemo(() => extractStartYear(academicYear), [academicYear]);
+  const [testYear, setTestYear] = useState<string>(() => activeTopBarTestYear);
+
   // عام أو تفصيلي
   const [mode, setMode] = useState<NafesModeType>('عام');
 
@@ -284,9 +339,17 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
   const [filterSection, setFilterSection] = useState<string>('الكل');
   const [filterStage, setFilterStage] = useState<string>('الكل');
   const [filterMode, setFilterMode] = useState<string>('الكل');
+  const [filterTestYear, setFilterTestYear] = useState<string>(() => activeTopBarTestYear);
+
+  useEffect(() => {
+    if (!editingRecordId) {
+      setTestYear(activeTopBarTestYear);
+    }
+    setFilterTestYear(activeTopBarTestYear);
+  }, [activeTopBarTestYear]);
 
   const [managingField, setManagingField] = useState<
-    'track' | 'section' | 'stage' | 'grade' | null
+    'track' | 'section' | 'stage' | 'grade' | 'testYear' | null
   >(null);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -294,50 +357,144 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3000);
+    }, 3500);
   };
 
-  // تخزين السجلات
-  const storageKey = useMemo(
-    () => getYearScopedStorageKey(`nafes_records_v1_${complexName}`, academicYear),
-    [complexName, academicYear]
+  // تخزين موحد على مستوى المجمع لكل الأعوام حتى تظهر بيانات عام الاختبار (مثلاً 2025) مباشرة عند اختيار عام 2025 من البداية حتى لو أُضيفت في 2026
+  const complexStorageKey = useMemo(
+    () => `nafes_records_all_v2_${complexName}`,
+    [complexName]
   );
 
-  const loadSavedRecords = (): NafesRecord[] => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
+  const firestoreDocId = useMemo(
+    () => `nafes_${(complexName || 'default').trim().replace(/[\/\s]+/g, '_')}`,
+    [complexName]
+  );
+
+  const normalizeNafesRecord = (raw: any, fallbackAcademicYear?: string): NafesRecord => {
+    const inferredTestYear = extractStartYear(
+      raw.testYear || raw.academicYear || fallbackAcademicYear || academicYear
+    );
+    return {
+      ...raw,
+      testYear: inferredTestYear,
+      academicYear: raw.academicYear || testYearToAcademicYear(inferredTestYear)
+    };
   };
 
-  const [savedRecords, setSavedRecords] = useState<NafesRecord[]>(() =>
-    loadSavedRecords()
+  const loadAllComplexRecords = (): NafesRecord[] => {
+    const map = new Map<string, NafesRecord>();
+    const addItems = (items: any[], fallbackYr?: string) => {
+      if (!Array.isArray(items)) return;
+      items.forEach((raw) => {
+        if (!raw || !raw.id) return;
+        const normalized = normalizeNafesRecord(raw, fallbackYr);
+        if (!map.has(normalized.id)) {
+          map.set(normalized.id, normalized);
+        }
+      });
+    };
+
+    try {
+      const rawAll = localStorage.getItem(complexStorageKey);
+      if (rawAll) addItems(JSON.parse(rawAll));
+    } catch {}
+
+    // ترحيل كافة السجلات القديمة من مفاتيح الأعوام الدراسية السابقة
+    const candidateYears = Array.from(new Set([...KNOWN_ACADEMIC_YEARS, academicYear]));
+    candidateYears.forEach((yr) => {
+      try {
+        const legacyKey = getYearScopedStorageKey(`nafes_records_v1_${complexName}`, yr);
+        const rawLegacy = localStorage.getItem(legacyKey);
+        if (rawLegacy) addItems(JSON.parse(rawLegacy), yr);
+      } catch {}
+    });
+
+    return Array.from(map.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  };
+
+  const [allComplexRecords, setAllComplexRecords] = useState<NafesRecord[]>(() =>
+    loadAllComplexRecords()
   );
 
   useEffect(() => {
-    setSavedRecords(loadSavedRecords());
-  }, [storageKey]);
+    const localList = loadAllComplexRecords();
+    setAllComplexRecords(localList);
 
-  const persistRecords = (nextList: NafesRecord[]) => {
-    setSavedRecords(nextList);
+    let cancelled = false;
+    getDoc(doc(db, 'nafes_records', firestoreDocId))
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const remoteRecords = snap.data()?.records;
+        if (!Array.isArray(remoteRecords)) return;
+        const map = new Map<string, NafesRecord>();
+        localList.forEach((r) => map.set(r.id, r));
+        remoteRecords.forEach((r: any) => {
+          if (r && r.id) {
+            map.set(r.id, normalizeNafesRecord(r));
+          }
+        });
+        const merged = Array.from(map.values()).sort((a, b) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+        setAllComplexRecords(merged);
+        try {
+          localStorage.setItem(complexStorageKey, JSON.stringify(merged));
+        } catch {}
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [complexStorageKey, firestoreDocId]);
+
+  const persistAllRecords = (nextList: NafesRecord[]) => {
+    setAllComplexRecords(nextList);
     try {
-      localStorage.setItem(storageKey, JSON.stringify(nextList));
+      localStorage.setItem(complexStorageKey, JSON.stringify(nextList));
     } catch {}
+    setDoc(
+      doc(db, 'nafes_records', firestoreDocId),
+      sanitizeForFirestore({
+        complexName,
+        records: nextList,
+        updatedAt: new Date().toISOString()
+      }),
+      { merge: true }
+    ).catch(() => {});
   };
+
+  // السجلات المرتبطة بعام الاختبار المختار حالياً في النموذج (تظهر فوراً بعد الحفظ وعند اختيار نفس العام من الشريط العلوي)
+  const savedRecords = useMemo(() => {
+    const targetYear = extractStartYear(testYear);
+    return allComplexRecords.filter(
+      (r) => extractStartYear(r.testYear || r.academicYear) === targetYear
+    );
+  }, [allComplexRecords, testYear]);
+
+  // السجلات المرتبطة بالعام المختار في الشريط العلوي (لعداد زر السجلات)
+  const topBarYearRecordsCount = useMemo(() => {
+    return allComplexRecords.filter(
+      (r) => extractStartYear(r.testYear || r.academicYear) === activeTopBarTestYear
+    ).length;
+  }, [allComplexRecords, activeTopBarTestYear]);
 
   const handleConfirmOk = () => {
     setIsConfirmed(true);
   };
 
   const handleSaveRecord = () => {
+    const normalizedTestYear = extractStartYear(testYear);
+    const mappedAcademicYear = testYearToAcademicYear(normalizedTestYear);
     const newRecord: NafesRecord = {
       id: editingRecordId || `nafes_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       complexName,
-      academicYear,
+      academicYear: mappedAcademicYear,
+      testYear: normalizedTestYear,
+      enteredInAcademicYear: academicYear,
       track,
       section,
       stage,
@@ -359,14 +516,16 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
 
     let nextList: NafesRecord[];
     if (editingRecordId) {
-      nextList = savedRecords.map((r) => (r.id === editingRecordId ? newRecord : r));
-      showToast('تم تحديث سجل نافس بنجاح');
+      nextList = allComplexRecords.map((r) => (r.id === editingRecordId ? newRecord : r));
+      showToast(`تم تحديث سجل نافس لعام الاختبار ${normalizedTestYear} بنجاح`);
     } else {
-      nextList = [newRecord, ...savedRecords];
-      showToast(`تم حفظ سجل نافس (${mode}) في السجلات بنجاح`);
+      nextList = [newRecord, ...allComplexRecords];
+      showToast(
+        `تم حفظ سجل نافس (${mode}) لعام الاختبار ${normalizedTestYear} بنجاح — سيظهر تلقائياً عند اختيار عام ${mappedAcademicYear}`
+      );
     }
 
-    persistRecords(nextList);
+    persistAllRecords(nextList);
     setEditingRecordId(null);
     if (mode === 'عام') {
       setTotalStudents('');
@@ -379,6 +538,7 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
     setSection(rec.section);
     setStage(rec.stage);
     setGrade(rec.grade);
+    setTestYear(extractStartYear(rec.testYear || rec.academicYear));
     setMode(rec.mode);
     if (rec.mode === 'عام') {
       setTotalStudents(rec.totalStudents || '');
@@ -395,8 +555,8 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
   };
 
   const handleDeleteRecord = (id: string) => {
-    const nextList = savedRecords.filter((r) => r.id !== id);
-    persistRecords(nextList);
+    const nextList = allComplexRecords.filter((r) => r.id !== id);
+    persistAllRecords(nextList);
     if (editingRecordId === id) {
       setEditingRecordId(null);
     }
@@ -404,13 +564,19 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
   };
 
   const filteredRecords = useMemo(() => {
-    return savedRecords.filter((r) => {
+    return allComplexRecords.filter((r) => {
       if (filterSection !== 'الكل' && r.section !== filterSection) return false;
       if (filterStage !== 'الكل' && r.stage !== filterStage) return false;
       if (filterMode !== 'الكل' && r.mode !== filterMode) return false;
+      if (
+        filterTestYear !== 'الكل' &&
+        extractStartYear(r.testYear || r.academicYear) !== extractStartYear(filterTestYear)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [savedRecords, filterSection, filterStage, filterMode]);
+  }, [allComplexRecords, filterSection, filterStage, filterMode, filterTestYear]);
 
   const modalContent = (
     <div
@@ -435,6 +601,8 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
               ? 'إدارة خيارات القسم'
               : managingField === 'stage'
               ? 'إدارة خيارات المرحلة'
+              : managingField === 'testYear'
+              ? 'إدارة خيارات عام الاختبار'
               : 'إدارة خيارات الصف'
           }
           options={
@@ -444,6 +612,8 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
               ? sectionOptions
               : managingField === 'stage'
               ? stageOptions
+              : managingField === 'testYear'
+              ? testYearOptions
               : gradeOptions
           }
           onSave={(newOpts) => {
@@ -460,6 +630,10 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
               saveCustomOptions('custom_stages_v2', newOpts);
               const filteredNew = filterStagesBySection(newOpts, section);
               if (!filteredNew.includes(stage)) setStage(filteredNew[0] || '');
+            } else if (managingField === 'testYear') {
+              setTestYearOptions(newOpts);
+              saveCustomOptions('custom_nafes_test_years_v1', newOpts);
+              if (!newOpts.includes(testYear)) setTestYear(newOpts[0] || '');
             } else if (managingField === 'grade') {
               setGradeOptions(newOpts);
               saveCustomOptions('custom_nafes_grades_v1', newOpts);
@@ -505,7 +679,7 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                   showRecordsView ? 'bg-white/25 text-white' : 'bg-indigo-600 text-white'
                 }`}
               >
-                {toEnglishDigits(savedRecords.length)}
+                {toEnglishDigits(topBarYearRecordsCount)}
               </span>
             </button>
 
@@ -526,9 +700,9 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
           <div className="max-w-5xl mx-auto space-y-5">
             {!showRecordsView ? (
               <>
-                {/* 1. الجزء الأول: المسار، القسم، المرحلة، الصف، نوع العرض (عام / تفصيلي)، وزر OK */}
+                {/* 1. الجزء الأول: المسار، القسم، المرحلة، الصف، عام الاختبار، نوع البيانات (عام / تفصيلي)، وزر OK */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 items-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
                     <ManagedSelectField
                       label="المسار"
                       value={track}
@@ -563,6 +737,18 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                       options={visibleGradeOptions}
                       isAdmin={isAdmin}
                       onManageClick={() => setManagingField('grade')}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-1">
+                    {/* عام الاختبار */}
+                    <ManagedSelectField
+                      label="عام الاختبار"
+                      value={testYear}
+                      onChange={setTestYear}
+                      options={testYearOptions}
+                      isAdmin={isAdmin}
+                      onManageClick={() => setManagingField('testYear')}
                     />
 
                     {/* اختيار عام أو تفصيلي */}
@@ -604,6 +790,9 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                         </span>
                         <span className="text-xs font-extrabold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
                           {track} • {section} • {stage} • {grade}
+                        </span>
+                        <span className="text-xs font-extrabold px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 tabular-nums-clean">
+                          عام الاختبار: {toEnglishDigits(testYear)}
                         </span>
                       </div>
 
@@ -758,12 +947,12 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                   </div>
                 )}
 
-                {/* جدول السجلات المحفوظة أسفل النموذج */}
+                {/* جدول السجلات المحفوظة لعام الاختبار المختار أسفل النموذج */}
                 {savedRecords.length > 0 && (
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-4">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                       <h3 className="text-sm sm:text-base font-black text-slate-800">
-                        سجلات نافس المحفوظة ({toEnglishDigits(savedRecords.length)})
+                        سجلات نافس المحفوظة لعام الاختبار {toEnglishDigits(testYear)} ({toEnglishDigits(savedRecords.length)})
                       </h3>
                       <button
                         type="button"
@@ -780,6 +969,7 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                           <tr className="bg-slate-100 text-slate-700 font-black border-b border-slate-200">
                             <th className="py-2.5 px-3 text-center">#</th>
                             <th className="py-2.5 px-3">المسار / القسم / المرحلة / الصف</th>
+                            <th className="py-2.5 px-3 text-center">عام الاختبار</th>
                             <th className="py-2.5 px-3 text-center">النوع</th>
                             <th className="py-2.5 px-3">التفاصيل والنسب</th>
                             <th className="py-2.5 px-3 text-center">إجراءات</th>
@@ -793,6 +983,11 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                               </td>
                               <td className="py-2.5 px-3 font-bold text-slate-800">
                                 {rec.track} • {rec.section} • {rec.stage} • {rec.grade}
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black tabular-nums-clean">
+                                  {toEnglishDigits(rec.testYear || extractStartYear(rec.academicYear))}
+                                </span>
                               </td>
                               <td className="py-2.5 px-3 text-center">
                                 <span
@@ -870,10 +1065,10 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                     </div>
                     <div>
                       <h2 className="text-sm sm:text-base font-black text-slate-900">
-                        سجلات بطاقة نافس ({toEnglishDigits(savedRecords.length)})
+                        سجلات بطاقة نافس ({toEnglishDigits(filteredRecords.length)})
                       </h2>
                       <p className="text-xs font-bold text-slate-500">
-                        كافة سجلات نافس المحفوظة (العامة والتفصيلية)
+                        كافة سجلات نافس المحفوظة مرتبطة تلقائياً بعام الاختبار
                       </p>
                     </div>
                   </div>
@@ -894,7 +1089,23 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                     <Filter size={15} className="text-indigo-600" />
                     <span>فلترة السجلات:</span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-extrabold text-slate-600">عام الاختبار</label>
+                      <select
+                        value={filterTestYear}
+                        onChange={(e) => setFilterTestYear(e.target.value)}
+                        className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer tabular-nums-clean"
+                      >
+                        <option value="الكل">كل الأعوام</option>
+                        {testYearOptions.map((yr) => (
+                          <option key={yr} value={yr}>
+                            {toEnglishDigits(yr)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
                     <div className="space-y-1">
                       <label className="block text-xs font-extrabold text-slate-600">القسم</label>
                       <select
@@ -953,6 +1164,7 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                         <tr className="bg-slate-100 text-slate-700 font-black border-b border-slate-200">
                           <th className="py-2.5 px-3 text-center">#</th>
                           <th className="py-2.5 px-3">المسار / القسم / المرحلة / الصف</th>
+                          <th className="py-2.5 px-3 text-center">عام الاختبار</th>
                           <th className="py-2.5 px-3 text-center">النوع</th>
                           <th className="py-2.5 px-3">التفاصيل والنسب</th>
                           <th className="py-2.5 px-3 text-center">إجراءات</th>
@@ -966,6 +1178,11 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
                             </td>
                             <td className="py-2.5 px-3 font-bold text-slate-800">
                               {rec.track} • {rec.section} • {rec.stage} • {rec.grade}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black tabular-nums-clean">
+                                {toEnglishDigits(rec.testYear || extractStartYear(rec.academicYear))}
+                              </span>
                             </td>
                             <td className="py-2.5 px-3 text-center">
                               <span
