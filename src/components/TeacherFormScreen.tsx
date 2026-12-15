@@ -13,6 +13,7 @@ import {
   deleteTeacherFromFirestore,
   updateTeacherInFirestore,
   matchesAcademicYear,
+  matchesComplex,
   getYearScopedStorageKey
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
@@ -433,29 +434,27 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
         
         localList.forEach(t => {
           if (t && matchesAcademicYear(t.academicYear, academicYear)) {
-            const key = t.id || (t.jobNum ? t.jobNum : `${t.name}_${t.nationalId || ''}`);
+            const cpx = (t.complexName || 'دار القلم').trim();
+            const key = t.id || `${cpx}::${t.jobNum ? t.jobNum : `${t.name}_${t.nationalId || ''}`}`;
             map.set(key, t);
           }
         });
 
         fsTeachers.forEach(t => {
           if (t && matchesAcademicYear(t.academicYear, academicYear)) {
-            const key = t.id || (t.jobNum ? t.jobNum : `${t.name}_${t.nationalId || ''}`);
+            const cpx = (t.complexName || 'دار القلم').trim();
+            const key = t.id || `${cpx}::${t.jobNum ? t.jobNum : `${t.name}_${t.nationalId || ''}`}`;
             map.set(key, { ...t, source: 'firestore' });
           }
         });
 
         const merged = Array.from(map.values());
-        const filtered = (complexName === 'كل المجمعات')
-          ? merged
-          : merged.filter(t => t.complexName === complexName || (!t.complexName && complexName === 'دار القلم'));
+        const filtered = merged.filter(t => matchesComplex(t.complexName, complexName));
         setAllTeachers(filtered);
         safeSetStorage(yearStorageKey, JSON.stringify(merged));
       } catch (err) {
         console.warn('Firestore fallback to local storage:', err);
-        const filteredLocal = (complexName === 'كل المجمعات')
-          ? localList
-          : localList.filter(t => t.complexName === complexName || (!t.complexName && complexName === 'دار القلم'));
+        const filteredLocal = localList.filter(t => matchesComplex(t.complexName, complexName));
         setAllTeachers(filteredLocal);
       }
     } catch (e) {
@@ -615,10 +614,14 @@ export const TeacherFormScreen: React.FC<TeacherFormScreenProps> = ({
       source: 'firestore' 
     };
 
-    const updatedList = [newTeacher, ...allTeachers.filter(t => t.id !== newTeacher.id && (t.jobNum ? t.jobNum !== newTeacher.jobNum : t.name !== newTeacher.name))];
+    const isSameTeacherInComplex = (t: LoadedTeacher) =>
+      t.id === newTeacher.id ||
+      (matchesComplex(t.complexName, complexName) &&
+        (t.jobNum && newTeacher.jobNum ? t.jobNum === newTeacher.jobNum : t.name === newTeacher.name));
+    const updatedList = [newTeacher, ...allTeachers.filter(t => !isSameTeacherInComplex(t))];
     setAllTeachers(updatedList);
     const yearCached = readYearLocalTeachers();
-    const updatedYearCache = [newTeacher, ...yearCached.filter(t => t.id !== newTeacher.id && (t.jobNum ? t.jobNum !== newTeacher.jobNum : t.name !== newTeacher.name))];
+    const updatedYearCache = [newTeacher, ...yearCached.filter(t => !isSameTeacherInComplex(t))];
     safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     // عند الحفظ: تفريغ النموذج ويبقى زر الحفظ فقط دون ظهور تعديل أو حذف

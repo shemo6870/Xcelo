@@ -1,7 +1,7 @@
 import { 
   getUsers, addUser, updateUser, deleteUser, saveExcelToFirestore, loadExcelFromFirestore,
   TransferRequestRecord, getTransferRequestsFromFirestore, updateTransferRequestStatus,
-  matchesAcademicYear, getYearScopedStorageKey
+  matchesAcademicYear, getYearScopedStorageKey, UserPermissions
 } from './lib/api';
 import { LoginScreen } from './components/LoginScreen';
 import { PendingTransfersModal } from './components/PendingTransfersModal';
@@ -66,7 +66,7 @@ import {
   ChevronDown, Undo2, PaintBucket, Type, Combine, X, Eraser, Grid3X3, Columns, Rows, Image as ImageIcon,
   Shapes, Circle, Square, Triangle, ArrowLeft, ArrowUp, ArrowDown, Star,
   Bold, AlignLeft, AlignCenter, AlignRight, Plus, Minus, ZoomIn, ZoomOut, ChevronUp, Split, Eye, EyeOff, Edit2, Check, Search, Minimize2, Sparkles,
-  Mail, Globe, BookOpen, Award, Landmark, CreditCard, Copy, Bell
+  Mail, Globe, BookOpen, Award, Landmark, CreditCard, Copy, Bell, Lock, ShieldCheck, CheckSquare
 } from 'lucide-react';
 
 interface ActiveSheetData {
@@ -585,7 +585,7 @@ function InCellGeneralEditor({
 
 function App() {
   // Authentication state (حقول نموذج الدخول معزولة داخل LoginScreen لمنع إعادة رسم التطبيق مع كل حرف)
-  const [user, setUser] = useState<{username: string, role: string, complex?: string} | null>(null);
+  const [user, setUser] = useState<{ username: string; role: string; complex?: string; permissions?: UserPermissions } | null>(null);
 
   const COMPLEXES_LIST = [
     'دار القلم', 'رائدة السلام', 'رحاب المعرفة', 'أضواء الرياض النهضة',
@@ -595,6 +595,7 @@ function App() {
   ];
 
   const COMPLEX_LOGOS: Record<string, string> = {
+    'جميع المجمعات': '/1000099843-removebg-preview.png',
     'كل المجمعات': '/1000099843-removebg-preview.png',
     'دار القلم': '/1000099845-removebg-preview.png',
     'رحاب المعرفة': '/1000106495-removebg-preview.png',
@@ -619,6 +620,14 @@ function App() {
   const [addComplex, setAddComplex] = useState(COMPLEXES_LIST[0]);
   const [settingsMessage, setSettingsMessage] = useState({ type: '', text: '' });
 
+  // حالات خطوة تحديد صلاحيات البطاقات عند إضافة مستخدم جديد أو تعديل صلاحيات مستخدم حالي
+  const [pendingNewUser, setPendingNewUser] = useState<{ username: string; password: string; complex: string } | null>(null);
+  const [editingPermissionsUser, setEditingPermissionsUser] = useState<any | null>(null);
+  const [permModalCategory, setPermModalCategory] = useState<'بيانات' | 'تقارير' | null>(null);
+  const [draftDataCards, setDraftDataCards] = useState<string[]>([]);
+  const [draftReportCards, setDraftReportCards] = useState<string[]>([]);
+  const [isSavingPermissions, setIsSavingPermissions] = useState(false);
+
   const [allUsers, setAllUsers] = useState<any[]>([]);
   const [visiblePasswords, setVisiblePasswords] = useState<Set<string>>(new Set());
   const [editingUsername, setEditingUsername] = useState<string | null>(null);
@@ -626,7 +635,8 @@ function App() {
 
   // حالات تخزين اختيارات المستخدم
   const [academicYear, setAcademicYear] = useState('2026/2027');
-  const [complexName, setComplexName] = useState('كل المجمعات');
+  const [academicSemester, setAcademicSemester] = useState<'الفصل الدراسي الأول' | 'الفصل الدراسي الثاني'>('الفصل الدراسي الأول');
+  const [complexName, setComplexName] = useState('جميع المجمعات');
   const [pathName] = useState('كل المسارات');
   
   // حالة اختيار الفئة (بيانات أو تقارير)
@@ -635,6 +645,9 @@ function App() {
   // حالة تخزين البيانات بعد الضغط على حفظ لعرضها
   const [savedData, setSavedData] = useState<{ complex: string; year: string; path: string } | null>(null);
   const activeAcademicYear = savedData?.year || academicYear;
+
+  // المجمع الفعلي النشط: للأدمن يُستخدم المجمع المختار من الشريط العلوي مباشرة لعزل بيانات كل مجمع تماماً
+  const activeComplexName = user?.role === 'admin' ? complexName : (user?.complex || complexName);
 
   useEffect(() => {
     if (user && user.role !== 'admin' && user.complex) {
@@ -692,7 +705,7 @@ function App() {
   const fetchPendingTransfers = async () => {
     try {
       const currentTarget = user?.role === 'admin' 
-        ? (complexName === 'كل المجمعات' ? '' : complexName) 
+        ? (complexName === 'كل المجمعات' || complexName === 'جميع المجمعات' ? '' : complexName) 
         : (user?.complex || complexName);
       
       let allReqs: TransferRequestRecord[] = [];
@@ -721,11 +734,11 @@ function App() {
         }
       } catch {}
 
-      // تصفية الطلبات المعلقة فقط، للعام الدراسي المحدد والموجهة لهذا المجمع (أو كل المجمعات للأدمن)
+      // تصفية الطلبات المعلقة فقط، للعام الدراسي المحدد والموجهة لهذا المجمع (أو جميع المجمعات للأدمن)
       const pending = allReqs.filter(r => {
         if (r.status !== 'pending') return false;
         if (!matchesAcademicYear(r.fullData?.academicYear, activeAcademicYear)) return false;
-        if (!currentTarget || currentTarget === 'كل المجمعات') return true;
+        if (!currentTarget || currentTarget === 'كل المجمعات' || currentTarget === 'جميع المجمعات') return true;
         return r.toComplex === currentTarget;
       });
 
@@ -1285,9 +1298,12 @@ function App() {
       return;
     }
 
-    // التحقق مما إذا كان الشيت معدل مسبقاً ومحفوظ محلياً
-    if (modifiedSheets[title]) {
-      const cached = modifiedSheets[title];
+    const currentTargetComplex = activeComplexName;
+    const sheetCacheKey = `${currentTargetComplex}::${title}`;
+
+    // التحقق مما إذا كان الشيت معدل مسبقاً ومحفوظ محلياً لنفس المجمع
+    if (modifiedSheets[sheetCacheKey]) {
+      const cached = modifiedSheets[sheetCacheKey];
       const hasFemale = cached.data?.some((r: any[]) => r && r.some((c: any) => String(c).includes('أثير محمد بن سعد الحربي')));
       const hasSectionCol = cached.data?.[2]?.some((c: any) => String(c).trim() === 'القسم');
       const hasIbanCol = cached.data?.some((r: any[]) => r && r.some((c: any) => String(c || '').trim() === 'IBANالبنكي'));
@@ -1300,7 +1316,14 @@ function App() {
       const isAdminCard = title === 'بيانات الكادر الإداري' || title === 'ادارة المجمع' || title === 'إدارة المجمع';
       const isAdminValid = !isAdminCard || (hasAdminData && hasIbanCol && hasAffiliationCol);
 
-      if (isTeacherValid && isAdminValid) {
+      const isNonDefaultComplex = Boolean(
+        currentTargetComplex &&
+        currentTargetComplex !== 'دار القلم' &&
+        currentTargetComplex !== 'كل المجمعات' &&
+        currentTargetComplex !== 'جميع المجمعات'
+      );
+
+      if (isNonDefaultComplex || (isTeacherValid && isAdminValid)) {
         setHistory([]);
         setSelectedCells(new Set());
         setMenuRow(null);
@@ -1312,11 +1335,14 @@ function App() {
       }
     }
 
+    let loadedFromComplexFirestore = false;
     try {
       setIsLoadingExcel(true);
       
-      let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear);
-      if (!arrayBuffer) {
+      let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear, currentTargetComplex);
+      if (arrayBuffer) {
+        loadedFromComplexFirestore = true;
+      } else {
         const response = await fetch('/data.xlsx');
         arrayBuffer = await response.arrayBuffer();
       }
@@ -1716,12 +1742,17 @@ function App() {
       setZoom(1);
       setSheetSearchQuery('');
 
-      const currentTargetComplex = user?.complex || complexName;
+      const isIndependentOtherComplex = Boolean(
+        currentTargetComplex &&
+        currentTargetComplex !== 'دار القلم' &&
+        currentTargetComplex !== 'كل المجمعات' &&
+        currentTargetComplex !== 'جميع المجمعات'
+      );
       let finalData = normalizedData;
       let finalMerges = merges;
 
-      // إذا كان المجمع محدداً وليس "دار القلم" أو "كل المجمعات"، نقوم بتفريغ بيانات الجدول ونبقي على هيكل وترويسة الأعمدة مفرغة تماماً للمجمع
-      if (currentTargetComplex && currentTargetComplex !== 'دار القلم' && currentTargetComplex !== 'كل المجمعات') {
+      // إذا كان المجمع مستقلاً (غير دار القلم وغير جميع المجمعات) ولم يتم حفظ ملف خاص به بعد، نقوم بتفريغ بيانات القالب تماماً للمجمع
+      if (isIndependentOtherComplex && !loadedFromComplexFirestore) {
         const headerRowsCount = Math.min(3, normalizedData.length);
         const headers = normalizedData.slice(0, headerRowsCount).map(row => 
           row.map(cell => {
@@ -3322,8 +3353,8 @@ function App() {
   const handleSaveToOriginal = async () => {
     if (!activeSheet) return;
     try {
-      // 1. Get original file for active academic year
-      let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear);
+      // 1. Get original file for active complex & academic year
+      let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear, activeComplexName);
       if (!arrayBuffer) {
         const response = await fetch('/data.xlsx');
         arrayBuffer = await response.arrayBuffer();
@@ -3392,12 +3423,12 @@ function App() {
         // Write to array buffer
         const outBuffer = XLSX.write(workbook, { type: 'array', bookType: 'xlsx' });
         
-        // Post to server to save directly for the active academic year
-        const saveRes = await saveExcelToFirestore(outBuffer, activeAcademicYear);
+        // Post to server to save directly for the active complex & academic year
+        const saveRes = await saveExcelToFirestore(outBuffer, activeAcademicYear, activeComplexName);
         if (saveRes.success) {
           showToast('تم الحفظ في الملف الأصلي بنجاح!', 'success');
           // Update local state modified sheets as well just in case
-          setModifiedSheets(prev => ({ ...prev, [activeSheet.title]: activeSheet }));
+          setModifiedSheets(prev => ({ ...prev, [`${activeComplexName}::${activeSheet.title}`]: activeSheet }));
         } else {
           throw new Error('Server returned ' + 400);
         }
@@ -5572,11 +5603,13 @@ function App() {
     );
   };
 
-  const handleLoginSuccess = useCallback((userData: { username: string; role: string; complex?: string }) => {
+  const handleLoginSuccess = useCallback((userData: { username: string; role: string; complex?: string; permissions?: UserPermissions }) => {
     setUser(userData);
     setSelectedCategory(null);
-    const initialComplex = userData.role === 'admin' ? 'كل المجمعات' : (userData.complex || 'دار القلم');
+    setActiveReportCategory(null);
+    const initialComplex = userData.role === 'admin' ? 'جميع المجمعات' : (userData.complex || 'دار القلم');
     setComplexName(initialComplex);
+    setModifiedSheets({});
     setSavedData({
       complex: initialComplex,
       year: academicYear,
@@ -5584,23 +5617,226 @@ function App() {
     });
   }, [academicYear, pathName]);
 
-  
+  // دوال إدارة صلاحيات البطاقات للمستخدمين
+  const allDataCardNames = whiteCards.map(c => c.name);
+  const getAllReportPermissionKeys = (): string[] => {
+    const keys: string[] = [];
+    blueCards.forEach(c => {
+      keys.push(c.name);
+      const subs = reportSubCards[c.name];
+      if (subs) {
+        subs.forEach(s => keys.push(`${c.name}::${s.name}`));
+      }
+    });
+    return keys;
+  };
+  const allReportPermissionKeys = getAllReportPermissionKeys();
+
+  const isDataCardAllowed = (cardName: string): boolean => {
+    if (!user || user.role === 'admin') return true;
+    const perms = user.permissions;
+    if (!perms || perms.allCards) return true;
+    return Array.isArray(perms.dataCards) && perms.dataCards.includes(cardName);
+  };
+
+  const isReportSubCardAllowed = (parentName: string, subName: string): boolean => {
+    if (!user || user.role === 'admin') return true;
+    const perms = user.permissions;
+    if (!perms || perms.allCards) return true;
+    const list = Array.isArray(perms.reportCards) ? perms.reportCards : [];
+    return list.includes(`${parentName}::${subName}`) || list.includes(parentName);
+  };
+
+  const isReportCardAllowed = (cardName: string): boolean => {
+    if (!user || user.role === 'admin') return true;
+    const perms = user.permissions;
+    if (!perms || perms.allCards) return true;
+    const list = Array.isArray(perms.reportCards) ? perms.reportCards : [];
+    if (list.includes(cardName)) return true;
+    const subs = reportSubCards[cardName];
+    if (subs && subs.some(s => list.includes(`${cardName}::${s.name}`))) {
+      return true;
+    }
+    return false;
+  };
+
+  const isAllDraftCardsSelected =
+    allDataCardNames.every(name => draftDataCards.includes(name)) &&
+    allReportPermissionKeys.every(key => draftReportCards.includes(key));
+
+  const isAllDraftDataSelected = allDataCardNames.every(name => draftDataCards.includes(name));
+  const isAllDraftReportsSelected = allReportPermissionKeys.every(key => draftReportCards.includes(key));
+
+  const toggleSelectAllCards = () => {
+    if (isAllDraftCardsSelected) {
+      setDraftDataCards([]);
+      setDraftReportCards([]);
+    } else {
+      setDraftDataCards([...allDataCardNames]);
+      setDraftReportCards([...allReportPermissionKeys]);
+    }
+  };
+
+  const toggleSelectAllDataCards = () => {
+    if (isAllDraftDataSelected) {
+      setDraftDataCards([]);
+    } else {
+      setDraftDataCards([...allDataCardNames]);
+    }
+  };
+
+  const toggleSelectAllReportCards = () => {
+    if (isAllDraftReportsSelected) {
+      setDraftReportCards([]);
+    } else {
+      setDraftReportCards([...allReportPermissionKeys]);
+    }
+  };
+
+  const toggleDataCardDraft = (cardName: string) => {
+    setDraftDataCards(prev =>
+      prev.includes(cardName) ? prev.filter(n => n !== cardName) : [...prev, cardName]
+    );
+  };
+
+  const toggleMainReportCardDraft = (cardName: string) => {
+    const subs = reportSubCards[cardName] || [];
+    const subKeys = subs.map(s => `${cardName}::${s.name}`);
+    setDraftReportCards(prev => {
+      const hasMain = prev.includes(cardName);
+      const hasAllSubs = subKeys.length > 0 && subKeys.every(k => prev.includes(k));
+      if (hasMain || hasAllSubs) {
+        return prev.filter(k => k !== cardName && !subKeys.includes(k));
+      }
+      const next = new Set(prev);
+      next.add(cardName);
+      subKeys.forEach(k => next.add(k));
+      return Array.from(next);
+    });
+  };
+
+  const toggleSubReportCardDraft = (parentName: string, subName: string) => {
+    const subs = reportSubCards[parentName] || [];
+    const allSubKeys = subs.map(s => `${parentName}::${s.name}`);
+    const targetKey = `${parentName}::${subName}`;
+    setDraftReportCards(prev => {
+      const next = new Set(prev);
+      // إذا كانت الفئة الرئيسية مفعلة بدون تفصيل فرعي، نفكها لكل الفرعيات أولاً
+      if (next.has(parentName) && !allSubKeys.some(k => next.has(k))) {
+        allSubKeys.forEach(k => next.add(k));
+      }
+      next.delete(parentName);
+      if (next.has(targetKey)) {
+        next.delete(targetKey);
+      } else {
+        next.add(targetKey);
+      }
+      if (allSubKeys.length > 0 && allSubKeys.every(k => next.has(k))) {
+        next.add(parentName);
+      }
+      return Array.from(next);
+    });
+  };
+
+  const getSelectedReportsMainCount = (): number => {
+    return blueCards.filter(c => {
+      if (draftReportCards.includes(c.name)) return true;
+      const subs = reportSubCards[c.name];
+      return Boolean(subs && subs.some(s => draftReportCards.includes(`${c.name}::${s.name}`)));
+    }).length;
+  };
+
+  // عند الضغط على "إضافة المستخدم": يتم الانتقال أولاً لشاشة تحديد البطاقات المسموحة (إدخال بيانات / تقارير)
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsMessage({ type: '', text: '' });
+    const cleanUsername = addUsername.trim();
+    const cleanPassword = addPassword.trim();
+    if (!cleanUsername || !cleanPassword) {
+      setSettingsMessage({ type: 'error', text: 'يرجى إدخال اسم المستخدم وكلمة المرور' });
+      return;
+    }
+    if (allUsers.some(u => String(u.username || '').trim() === cleanUsername)) {
+      setSettingsMessage({ type: 'error', text: 'اسم المستخدم موجود بالفعل' });
+      return;
+    }
+
+    setPendingNewUser({
+      username: cleanUsername,
+      password: cleanPassword,
+      complex: addComplex
+    });
+    setEditingPermissionsUser(null);
+    setDraftDataCards([]);
+    setDraftReportCards([]);
+    setPermModalCategory(null);
+  };
+
+  const openPermissionsForExistingUser = (targetUser: any) => {
+    setSettingsMessage({ type: '', text: '' });
+    setPendingNewUser(null);
+    setEditingPermissionsUser(targetUser);
+    setPermModalCategory(null);
+    const existingPerms: UserPermissions | undefined = targetUser?.permissions;
+    if (!existingPerms || existingPerms.allCards) {
+      setDraftDataCards([...allDataCardNames]);
+      setDraftReportCards([...allReportPermissionKeys]);
+    } else {
+      setDraftDataCards(Array.isArray(existingPerms.dataCards) ? [...existingPerms.dataCards] : []);
+      setDraftReportCards(Array.isArray(existingPerms.reportCards) ? [...existingPerms.reportCards] : []);
+    }
+  };
+
+  const handleConfirmSavePermissions = async () => {
+    setSettingsMessage({ type: '', text: '' });
+    const permissionsPayload: UserPermissions = {
+      allCards: isAllDraftCardsSelected,
+      dataCards: [...draftDataCards],
+      reportCards: [...draftReportCards]
+    };
+
+    setIsSavingPermissions(true);
     try {
-      const data = await addUser(addUsername, addPassword, 'user', addComplex);
-      if (data.success) {
-        setSettingsMessage({ type: 'success', text: 'تم إضافة المستخدم بنجاح' });
-        setAddUsername('');
-        setAddPassword('');
-        setAddComplex(COMPLEXES_LIST[0]);
-        fetchUsers();
-      } else {
-        setSettingsMessage({ type: 'error', text: data.error || 'حدث خطأ' });
+      if (pendingNewUser) {
+        const data = await addUser(
+          pendingNewUser.username,
+          pendingNewUser.password,
+          'user',
+          pendingNewUser.complex,
+          permissionsPayload
+        );
+        if (data.success) {
+          setSettingsMessage({ type: 'success', text: `تم إضافة المستخدم «${pendingNewUser.username}» وحفظ صلاحياته بنجاح` });
+          setAddUsername('');
+          setAddPassword('');
+          setAddComplex(COMPLEXES_LIST[0]);
+          setPendingNewUser(null);
+          setPermModalCategory(null);
+          fetchUsers();
+        } else {
+          setSettingsMessage({ type: 'error', text: data.error || 'حدث خطأ' });
+        }
+      } else if (editingPermissionsUser) {
+        const res = await updateUser(
+          editingPermissionsUser.username,
+          undefined,
+          undefined,
+          undefined,
+          permissionsPayload
+        );
+        if (res.success) {
+          setSettingsMessage({ type: 'success', text: `تم تحديث صلاحيات المستخدم «${editingPermissionsUser.username}» بنجاح` });
+          setEditingPermissionsUser(null);
+          setPermModalCategory(null);
+          fetchUsers();
+        } else {
+          setSettingsMessage({ type: 'error', text: res.error || 'حدث خطأ أثناء حفظ الصلاحيات' });
+        }
       }
-    } catch (err) {
+    } catch {
       setSettingsMessage({ type: 'error', text: 'تعذر الاتصال بالخادم' });
+    } finally {
+      setIsSavingPermissions(false);
     }
   };
 
@@ -5659,7 +5895,13 @@ function App() {
   };
 
   if (!user) {
-    return <LoginScreen onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <LoginScreen
+        onLoginSuccess={handleLoginSuccess}
+        complexesList={COMPLEXES_LIST}
+        complexLogos={COMPLEX_LOGOS}
+      />
+    );
   }
 
   return (
@@ -5669,13 +5911,30 @@ function App() {
       {/* لوحة إدارة المستخدمين للأدمن فقط */}
       {showSettings && user.role === 'admin' && typeof document !== 'undefined' && createPortal(
         <div className="modal-backdrop-enter fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[9999] flex items-center justify-center p-4 overscroll-contain">
-          <div className="modal-panel-enter bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col overscroll-contain border border-slate-200/80">
+          <div className={`modal-panel-enter bg-white rounded-2xl shadow-2xl w-full ${(pendingNewUser || editingPermissionsUser) ? 'max-w-3xl' : 'max-w-xl'} overflow-hidden flex flex-col overscroll-contain border border-slate-200/80 transition-all`}>
             <div className="p-4 border-b flex justify-between items-center bg-gradient-to-l from-blue-50/80 to-slate-50">
               <h2 className="text-xl font-bold flex items-center gap-2">
-                <UserCog size={20} className="text-blue-600" />
-                إدارة المستخدمين
+                {(pendingNewUser || editingPermissionsUser) ? (
+                  <>
+                    <ShieldCheck size={22} className="text-emerald-600" />
+                    <span>تحديد صلاحيات البطاقات</span>
+                  </>
+                ) : (
+                  <>
+                    <UserCog size={20} className="text-blue-600" />
+                    <span>إدارة المستخدمين</span>
+                  </>
+                )}
               </h2>
-              <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-slate-600 hover:rotate-90 transition-all duration-200 p-1 cursor-pointer">
+              <button
+                onClick={() => {
+                  setShowSettings(false);
+                  setPendingNewUser(null);
+                  setEditingPermissionsUser(null);
+                  setPermModalCategory(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 hover:rotate-90 transition-all duration-200 p-1 cursor-pointer"
+              >
                 <X size={24} />
               </button>
             </div>
@@ -5687,8 +5946,240 @@ function App() {
                 </div>
               )}
 
-              <div className="flex flex-col gap-6">
-                <form onSubmit={handleAddUser} className="flex flex-col gap-4">
+              {(pendingNewUser || editingPermissionsUser) ? (
+                /* خطوة تحديد البطاقات المسموحة للمستخدم (إدخال البيانات / تقارير / تحديد الكل) */
+                <div className="flex flex-col gap-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-blue-50/80 border border-blue-200">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-black text-blue-950">
+                      <span>المستخدم:</span>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-white border border-blue-200 text-blue-700">
+                        {pendingNewUser ? pendingNewUser.username : editingPermissionsUser?.username}
+                      </span>
+                      <span className="text-slate-400">•</span>
+                      <span>المجمع:</span>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800">
+                        {pendingNewUser ? pendingNewUser.complex : (editingPermissionsUser?.complex || '—')}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllCards}
+                      className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-xs sm:text-sm border-2 transition-all cursor-pointer ${
+                        isAllDraftCardsSelected
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-white text-slate-800 border-slate-300 hover:border-emerald-500 hover:text-emerald-700'
+                      }`}
+                    >
+                      {isAllDraftCardsSelected ? <CheckSquare size={17} /> : <Square size={17} />}
+                      <span>تحديد جميع البطاقات مرة واحدة</span>
+                    </button>
+                  </div>
+
+                  {/* البطاقتان الرئيسيتان: إدخال البيانات و تقارير */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <button
+                      type="button"
+                      onClick={() => setPermModalCategory(prev => prev === 'بيانات' ? null : 'بيانات')}
+                      className={`p-5 rounded-2xl border-2 flex flex-col items-center justify-center gap-2.5 transition-all cursor-pointer ${
+                        permModalCategory === 'بيانات'
+                          ? 'bg-gradient-to-br from-blue-600 to-indigo-600 text-white border-blue-600 shadow-lg'
+                          : 'bg-slate-50 hover:bg-blue-50/70 text-blue-900 border-slate-200 hover:border-blue-400'
+                      }`}
+                    >
+                      <div className={`p-3 rounded-2xl ${permModalCategory === 'بيانات' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-600'}`}>
+                        <LayoutGrid size={28} />
+                      </div>
+                      <span className="text-lg font-black">إدخال البيانات</span>
+                      <span className={`text-xs font-extrabold px-3 py-1 rounded-full ${
+                        permModalCategory === 'بيانات' ? 'bg-white/20 text-white' : 'bg-white border border-blue-200 text-blue-700'
+                      }`}>
+                        المفعلة: {draftDataCards.length} / {whiteCards.length}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPermModalCategory(prev => prev === 'تقارير' ? null : 'تقارير')}
+                      className={`p-5 rounded-2xl border-2 flex flex-col items-center justify-center gap-2.5 transition-all cursor-pointer ${
+                        permModalCategory === 'تقارير'
+                          ? 'bg-gradient-to-br from-indigo-600 to-violet-600 text-white border-indigo-600 shadow-lg'
+                          : 'bg-slate-50 hover:bg-indigo-50/70 text-indigo-900 border-slate-200 hover:border-indigo-400'
+                      }`}
+                    >
+                      <div className={`p-3 rounded-2xl ${permModalCategory === 'تقارير' ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-600'}`}>
+                        <PieChart size={28} />
+                      </div>
+                      <span className="text-lg font-black">تقارير</span>
+                      <span className={`text-xs font-extrabold px-3 py-1 rounded-full ${
+                        permModalCategory === 'تقارير' ? 'bg-white/20 text-white' : 'bg-white border border-indigo-200 text-indigo-700'
+                      }`}>
+                        المفعلة: {getSelectedReportsMainCount()} / {blueCards.length}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* بطاقات إدخال البيانات للاختيار */}
+                  {permModalCategory === 'بيانات' && (
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                        <span className="text-sm font-black text-slate-800">
+                          اختر بطاقات «إدخال البيانات» المفعلة لهذا المستخدم:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={toggleSelectAllDataCards}
+                          className="text-xs font-black px-3 py-1.5 rounded-lg bg-white border border-blue-300 text-blue-700 hover:bg-blue-50 cursor-pointer"
+                        >
+                          {isAllDraftDataSelected ? 'إلغاء تحديد الكل' : 'تحديد كل بطاقات إدخال البيانات'}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        {whiteCards.map(card => {
+                          const selected = draftDataCards.includes(card.name);
+                          return (
+                            <button
+                              key={card.name}
+                              type="button"
+                              onClick={() => toggleDataCardDraft(card.name)}
+                              className={`p-3 rounded-xl border-2 flex items-center gap-2.5 text-right transition-all cursor-pointer ${
+                                selected
+                                  ? 'bg-blue-50 border-blue-500 text-blue-900 shadow-2xs'
+                                  : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                              }`}
+                            >
+                              <div className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border ${
+                                selected ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-slate-300'
+                              }`}>
+                                {selected && <Check size={14} />}
+                              </div>
+                              <card.icon size={17} className={selected ? 'text-blue-600 shrink-0' : 'text-slate-400 shrink-0'} />
+                              <span className="text-xs font-extrabold leading-snug">{card.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* بطاقات التقارير (والفرعية) للاختيار */}
+                  {permModalCategory === 'تقارير' && (
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                        <span className="text-sm font-black text-slate-800">
+                          اختر بطاقات «التقارير» المفعلة لهذا المستخدم:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={toggleSelectAllReportCards}
+                          className="text-xs font-black px-3 py-1.5 rounded-lg bg-white border border-indigo-300 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                        >
+                          {isAllDraftReportsSelected ? 'إلغاء تحديد الكل' : 'تحديد كل بطاقات التقارير'}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {blueCards.map(card => {
+                          const subs = reportSubCards[card.name] || [];
+                          const hasMainOrSub =
+                            draftReportCards.includes(card.name) ||
+                            subs.some(s => draftReportCards.includes(`${card.name}::${s.name}`));
+                          return (
+                            <div
+                              key={card.name}
+                              className={`p-3 rounded-xl border-2 transition-all space-y-2.5 ${
+                                hasMainOrSub
+                                  ? 'bg-indigo-50/70 border-indigo-400'
+                                  : 'bg-white border-slate-200'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => toggleMainReportCardDraft(card.name)}
+                                className="w-full flex items-center gap-2.5 text-right cursor-pointer"
+                              >
+                                <div className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border ${
+                                  hasMainOrSub ? 'bg-indigo-600 border-indigo-600 text-white' : 'bg-white border-slate-300'
+                                }`}>
+                                  {hasMainOrSub && <Check size={14} />}
+                                </div>
+                                <card.icon size={18} className={hasMainOrSub ? 'text-indigo-600 shrink-0' : 'text-slate-400 shrink-0'} />
+                                <span className={`text-xs sm:text-sm font-black ${hasMainOrSub ? 'text-indigo-950' : 'text-slate-700'}`}>
+                                  {card.name}
+                                </span>
+                              </button>
+
+                              {subs.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pr-7 pt-1 border-t border-slate-200/70">
+                                  {subs.map(sub => {
+                                    const subSelected =
+                                      draftReportCards.includes(`${card.name}::${sub.name}`) ||
+                                      (draftReportCards.includes(card.name) &&
+                                        !subs.some(s => draftReportCards.includes(`${card.name}::${s.name}`)));
+                                    return (
+                                      <button
+                                        key={sub.name}
+                                        type="button"
+                                        onClick={() => toggleSubReportCardDraft(card.name, sub.name)}
+                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-all cursor-pointer ${
+                                          subSelected
+                                            ? 'bg-indigo-600 text-white border-indigo-600'
+                                            : 'bg-white text-slate-600 border-slate-300 hover:border-indigo-300'
+                                        }`}
+                                      >
+                                        {subSelected && <Check size={11} />}
+                                        <span>{sub.name}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {!permModalCategory && (
+                    <div className="text-center py-3 px-4 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs sm:text-sm font-bold text-slate-600">
+                      اضغط على بطاقة <span className="text-blue-700 font-black">«إدخال البيانات»</span> أو <span className="text-indigo-700 font-black">«تقارير»</span> لتحديد البطاقات المسموحة، أو اضغط على <span className="text-emerald-700 font-black">«تحديد جميع البطاقات مرة واحدة»</span>.
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingNewUser(null);
+                        setEditingPermissionsUser(null);
+                        setPermModalCategory(null);
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-sm flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowRight size={16} />
+                      <span>رجوع</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSavingPermissions}
+                      onClick={handleConfirmSavePermissions}
+                      className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-sm shadow-md flex items-center gap-2 cursor-pointer"
+                    >
+                      <Check size={17} />
+                      <span>
+                        {isSavingPermissions
+                          ? 'جاري الحفظ...'
+                          : pendingNewUser
+                            ? 'حفظ وإضافة المستخدم'
+                            : 'حفظ الصلاحيات'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-6">
+                  <form onSubmit={handleAddUser} className="flex flex-col gap-4">
                     <div>
                       <label className="block text-sm font-bold text-slate-700 mb-1">اسم المستخدم</label>
                       <input 
@@ -5721,7 +6212,7 @@ function App() {
                         {COMPLEXES_LIST.map(c => <option key={c} value={c}>{c}</option>)}
                       </select>
                     </div>
-                    <button type="submit" className="mt-2 w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl transition-all shadow-md active:scale-[0.98]">
+                    <button type="submit" className="mt-2 w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl transition-all shadow-md active:scale-[0.98] cursor-pointer">
                       إضافة المستخدم
                     </button>
                   </form>
@@ -5733,79 +6224,110 @@ function App() {
                       <Users size={18} className="text-blue-600" />
                       قائمة المستخدمين
                     </h3>
-                    <div className="flex flex-col gap-3 max-h-60 overflow-y-auto pr-2 overscroll-contain custom-scrollbar">
-                      {allUsers.map(u => (
-                        <div key={u.username} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                          {editingUsername === u.username ? (
-                            <div className="flex-1 flex gap-2">
-                              <input 
-                                value={editUserForm.username} 
-                                onChange={e => setEditUserForm({ ...editUserForm, username: e.target.value })} 
-                                className="flex-1 p-2 rounded-lg border border-slate-300 text-sm" 
-                                placeholder="الاسم" 
-                              />
-                              <input 
-                                value={editUserForm.password} 
-                                onChange={e => setEditUserForm({ ...editUserForm, password: e.target.value })} 
-                                className="flex-1 p-2 rounded-lg border border-slate-300 text-sm" 
-                                placeholder="كلمة المرور" 
-                              />
-                              <select
-                                value={editUserForm.complex}
-                                onChange={e => setEditUserForm({ ...editUserForm, complex: e.target.value })}
-                                className="flex-1 p-2 rounded-lg border border-slate-300 text-sm"
-                              >
-                                {COMPLEXES_LIST.map(c => <option key={c} value={c}>{c}</option>)}
-                              </select>
-                              <button onClick={() => handleSaveEditUser(u.username)} className="p-2 bg-emerald-100 text-emerald-600 rounded-lg hover:bg-emerald-200">
-                                <Check size={16}/>
-                              </button>
-                              <button onClick={() => setEditingUsername(null)} className="p-2 bg-slate-200 text-slate-600 rounded-lg hover:bg-slate-300">
-                                <X size={16}/>
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex-1 flex items-center justify-between">
-                              <div className="flex flex-col">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-bold text-slate-700">{u.username}</span>
-                                  {u.role === 'admin' && <span className="text-xs bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">أدمن</span>}
-                                  {u.complex && <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">{u.complex}</span>}
-                                </div>
-                                <div className="flex items-center gap-2 mt-1">
-                                  <span className="text-sm font-mono bg-slate-200 px-2 py-0.5 rounded text-slate-600 tracking-wider">
-                                    {visiblePasswords.has(u.username) ? u.password : '••••••••'}
-                                  </span>
-                                  <button onClick={() => togglePasswordVisibility(u.username)} className="text-slate-400 hover:text-slate-600">
-                                    {visiblePasswords.has(u.username) ? <EyeOff size={14}/> : <Eye size={14}/>}
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="flex gap-2">
-                                <button 
-                                  onClick={() => { 
-                                    setEditingUsername(u.username); 
-                                    setEditUserForm({username: u.username, password: u.password, complex: u.complex || COMPLEXES_LIST[0]}); 
-                                  }} 
-                                  className="p-1.5 text-blue-500 hover:bg-blue-100 rounded-lg transition-colors"
-                                  title="تعديل"
+                    <div className="flex flex-col gap-3 max-h-64 overflow-y-auto pr-2 overscroll-contain custom-scrollbar">
+                      {allUsers.map(u => {
+                        const displayComplex =
+                          u.role === 'admin' || u.complex === 'كل المجمعات' || u.complex === 'جميع المجمعات'
+                            ? 'جميع المجمعات'
+                            : (u.complex || COMPLEXES_LIST[0]);
+                        const perms: UserPermissions | undefined = u.permissions;
+                        const permBadgeText =
+                          u.role === 'admin'
+                            ? 'صلاحية كاملة'
+                            : !perms || perms.allCards
+                              ? 'جميع البطاقات'
+                              : `بيانات: ${perms.dataCards?.length || 0} • تقارير: ${blueCards.filter(c => (perms.reportCards || []).includes(c.name) || (reportSubCards[c.name] || []).some(s => (perms.reportCards || []).includes(`${c.name}::${s.name}`))).length}`;
+
+                        return (
+                          <div key={u.username} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                            {editingUsername === u.username ? (
+                              <div className="flex-1 flex flex-wrap gap-2">
+                                <input 
+                                  value={editUserForm.username} 
+                                  onChange={e => setEditUserForm({ ...editUserForm, username: e.target.value })} 
+                                  className="flex-1 min-w-[100px] p-2 rounded-lg border border-slate-300 text-sm" 
+                                  placeholder="الاسم" 
+                                />
+                                <input 
+                                  value={editUserForm.password} 
+                                  onChange={e => setEditUserForm({ ...editUserForm, password: e.target.value })} 
+                                  className="flex-1 min-w-[100px] p-2 rounded-lg border border-slate-300 text-sm" 
+                                  placeholder="كلمة المرور" 
+                                />
+                                <select
+                                  value={editUserForm.complex}
+                                  onChange={e => setEditUserForm({ ...editUserForm, complex: e.target.value })}
+                                  className="flex-1 min-w-[130px] p-2 rounded-lg border border-slate-300 text-sm"
                                 >
-                                  <Edit2 size={16}/>
+                                  <option value="جميع المجمعات">جميع المجمعات</option>
+                                  {COMPLEXES_LIST.map(c => <option key={c} value={c}>{c}</option>)}
+                                </select>
+                                <button onClick={() => handleSaveEditUser(u.username)} className="p-2 bg-emerald-100 text-emerald-600 rounded-lg hover:bg-emerald-200 cursor-pointer">
+                                  <Check size={16}/>
                                 </button>
-                                {u.username !== user.username && (
-                                  <button 
-                                    onClick={() => handleDeleteUser(u.username)} 
-                                    className="p-1.5 text-red-500 hover:bg-red-100 rounded-lg transition-colors"
-                                    title="حذف"
-                                  >
-                                    <Trash2 size={16}/>
-                                  </button>
-                                )}
+                                <button onClick={() => setEditingUsername(null)} className="p-2 bg-slate-200 text-slate-600 rounded-lg hover:bg-slate-300 cursor-pointer">
+                                  <X size={16}/>
+                                </button>
                               </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                            ) : (
+                              <div className="flex-1 flex items-center justify-between gap-2">
+                                <div className="flex flex-col">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-bold text-slate-700">{u.username}</span>
+                                    {u.role === 'admin' && <span className="text-xs bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-bold">أدمن</span>}
+                                    <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">{displayComplex}</span>
+                                    <span className="text-[11px] bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-full font-bold">{permBadgeText}</span>
+                                  </div>
+                                  <div className="flex items-center gap-2 mt-1">
+                                    <span className="text-sm font-mono bg-slate-200 px-2 py-0.5 rounded text-slate-600 tracking-wider">
+                                      {visiblePasswords.has(u.username) ? u.password : '••••••••'}
+                                    </span>
+                                    <button onClick={() => togglePasswordVisibility(u.username)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                                      {visiblePasswords.has(u.username) ? <EyeOff size={14}/> : <Eye size={14}/>}
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {u.role !== 'admin' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openPermissionsForExistingUser(u)}
+                                      className="px-2.5 py-1.5 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                      title="تحديد صلاحيات البطاقات"
+                                    >
+                                      <ShieldCheck size={14} />
+                                      <span>الصلاحيات</span>
+                                    </button>
+                                  )}
+                                  <button 
+                                    onClick={() => { 
+                                      setEditingUsername(u.username); 
+                                      setEditUserForm({
+                                        username: u.username,
+                                        password: u.password,
+                                        complex: displayComplex
+                                      }); 
+                                    }} 
+                                    className="p-1.5 text-blue-500 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+                                    title="تعديل"
+                                  >
+                                    <Edit2 size={16}/>
+                                  </button>
+                                  {u.username !== user.username && (
+                                    <button 
+                                      onClick={() => handleDeleteUser(u.username)} 
+                                      className="p-1.5 text-red-500 hover:bg-red-100 rounded-lg transition-colors cursor-pointer"
+                                      title="حذف"
+                                    >
+                                      <Trash2 size={16}/>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                       {allUsers.length === 0 && (
                         <div className="text-center text-slate-500 py-4 text-sm font-medium">
                           لا يوجد مستخدمين آخرين
@@ -5814,6 +6336,7 @@ function App() {
                     </div>
                   </div>
                 </div>
+              )}
             </div>
           </div>
         </div>,
@@ -5835,13 +6358,11 @@ function App() {
             <div className="flex items-center justify-center bg-white/95 border border-blue-200/80 rounded-xl px-2.5 py-1.5 shadow-xs shrink-0">
               <img 
                 src={
-                  savedData?.complex && savedData.complex !== 'كل المجمعات'
-                    ? (COMPLEX_LOGOS[savedData.complex] || '/1000099845-removebg-preview.png')
-                    : user.role === 'admin'
-                      ? '/1000099843-removebg-preview.png'
-                      : (COMPLEX_LOGOS[user?.complex || ''] || '/1000099845-removebg-preview.png')
+                  activeComplexName && activeComplexName !== 'كل المجمعات' && activeComplexName !== 'جميع المجمعات'
+                    ? (COMPLEX_LOGOS[activeComplexName] || '/1000099845-removebg-preview.png')
+                    : '/1000099843-removebg-preview.png'
                 }
-                alt={savedData?.complex || user?.complex || 'التنمية المتكاملة'} 
+                alt={activeComplexName || 'التنمية المتكاملة'} 
                 className="h-12 sm:h-14 md:h-16 w-auto object-contain shrink-0" 
               />
             </div>
@@ -5852,7 +6373,17 @@ function App() {
               <span className="text-xs md:text-sm font-extrabold text-blue-900 whitespace-nowrap">العام الدراسي:</span>
               <select 
                 value={academicYear}
-                onChange={(e) => setAcademicYear(e.target.value)}
+                onChange={(e) => {
+                  const nextYear = e.target.value;
+                  setAcademicYear(nextYear);
+                  setModifiedSheets({});
+                  setActiveSheet(null);
+                  setSavedData({
+                    complex: activeComplexName,
+                    year: nextYear,
+                    path: pathName
+                  });
+                }}
                 className="bg-transparent text-xs md:text-sm font-extrabold text-slate-800 outline-none cursor-pointer"
               >
                 <option value="2024/2025">2024/2025</option>
@@ -5864,17 +6395,41 @@ function App() {
               </select>
             </div>
 
+            {/* الفصل الدراسي (جميع المدخلات مستمرة بين الفصلين عدا إحصاء الفصول والطلاب فله إدخال مستقل لكل فصل للمقارنة) */}
+            <div className="flex items-center gap-1.5 bg-slate-50/95 border border-slate-200 rounded-xl px-3 py-2 shadow-2xs shrink-0">
+              <BookOpen size={16} className="text-indigo-600 shrink-0" />
+              <span className="text-xs md:text-sm font-extrabold text-blue-900 whitespace-nowrap">الفصل:</span>
+              <select
+                value={academicSemester}
+                onChange={(e) => setAcademicSemester(e.target.value as 'الفصل الدراسي الأول' | 'الفصل الدراسي الثاني')}
+                className="bg-transparent text-xs md:text-sm font-extrabold text-slate-800 outline-none cursor-pointer"
+              >
+                <option value="الفصل الدراسي الأول">الفصل الدراسي الأول</option>
+                <option value="الفصل الدراسي الثاني">الفصل الدراسي الثاني</option>
+              </select>
+            </div>
+
             {/* اختيار اسم المجمع */}
             <div className="flex items-center gap-1.5 bg-slate-50/95 border border-slate-200 rounded-xl px-3 py-2 shadow-2xs shrink-0">
               <Building2 size={16} className="text-blue-600 shrink-0" />
               <span className="text-xs md:text-sm font-extrabold text-blue-900 whitespace-nowrap">اسم المجمع:</span>
               <select 
                 value={complexName}
-                onChange={(e) => setComplexName(e.target.value)}
+                onChange={(e) => {
+                  const nextComplex = e.target.value;
+                  setComplexName(nextComplex);
+                  setModifiedSheets({});
+                  setActiveSheet(null);
+                  setSavedData({
+                    complex: nextComplex,
+                    year: academicYear,
+                    path: pathName
+                  });
+                }}
                 disabled={user.role !== 'admin'}
                 className={`bg-transparent text-xs md:text-sm font-extrabold text-slate-800 outline-none max-w-[140px] sm:max-w-[180px] md:max-w-[210px] truncate ${user.role !== 'admin' ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
               >
-                {user.role === 'admin' && <option value="كل المجمعات">كل المجمعات</option>}
+                {user.role === 'admin' && <option value="جميع المجمعات">جميع المجمعات</option>}
                 {COMPLEXES_LIST.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
             </div>
@@ -5893,7 +6448,7 @@ function App() {
               <button 
                 onClick={async () => {
                   try {
-                    let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear);
+                    let arrayBuffer = await loadExcelFromFirestore(activeAcademicYear, activeComplexName);
                     if (!arrayBuffer) {
                       const response = await fetch('/data.xlsx');
                       arrayBuffer = await response.arrayBuffer();
@@ -5901,7 +6456,8 @@ function App() {
 
                     const workbook = XLSX.read(arrayBuffer, { type: 'array' });
                     
-                    Object.entries(modifiedSheets).forEach(([title, sheetData]: [string, any]) => {
+                    Object.entries(modifiedSheets).forEach(([cacheKey, sheetData]: [string, any]) => {
+                      const title = cacheKey.includes('::') ? cacheKey.split('::').slice(1).join('::') : cacheKey;
                       const allCards = [...whiteCards, ...blueCards, 
                         { name: 'بيانات الكادر الإداري', sheetName: 'إدارة المجمع' },
                         { name: 'ادارة المجمع', sheetName: 'إدارة المجمع' },
@@ -6121,170 +6677,183 @@ function App() {
                           exit="exit"
                           className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3 md:gap-4 lg:gap-5 w-full"
                         >
-                          {whiteCards.filter(card => arabicIncludes(card.name, searchQuery)).map((card, idx) => (
-                            <SpotlightCard 
-                              key={card.name || idx}
-                              spotlightTone="blue"
-                              onClick={() => {
-                                if (card.name === 'بيانات الكادر التعليمي' || card.name === 'بيانات المعلمين') {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(true);
-                                } else if (card.name === 'بيانات الكادر الإداري' || card.name === 'ادارة المجمع' || card.name === 'إدارة المجمع') {
-                                  setActiveSheet(null);
-                                  setShowAdminForm(true);
-                                } else if (card.name === 'الخدمات المساندة' || card.sheetName === 'الخدمات المساندة') {
-                                  setActiveSheet(null);
-                                  setShowSupportForm(true);
-                                } else if (card.name === 'إحصاء الفصول والطلاب' || card.name === 'إحصاء الطلاب' || card.sheetName === 'إحصاء الطلاب' || card.name === 'الطلاب والفصول') {
-                                  setActiveSheet(null);
-                                  setShowClassStatsForm(true);
-                                } else if (
-                                  card.name === 'بطاقة الاسنادات' || 
-                                  card.name === 'بطاقة الإسنادات' || 
-                                  card.name === 'الاسنادات' || 
-                                  card.name === 'الإسنادات' || 
-                                  card.sheetName === 'الاسنادات' ||
-                                  card.name.includes('اسناد') ||
-                                  card.name.includes('إسناد') ||
-                                  card.sheetName.includes('اسناد') ||
-                                  card.sheetName.includes('إسناد')
-                                ) {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(false);
-                                  setShowAdminForm(false);
-                                  setShowSupportForm(false);
-                                  setShowClassStatsForm(false);
-                                  setShowActivityForm(false);
-                                  setShowAssignmentsForm(true);
-                                } else if (
-                                  card.name === 'النشاط' ||
-                                  card.name === 'بطاقة النشاط' ||
-                                  card.name.includes('نشاط') ||
-                                  card.sheetName.includes('نشاط')
-                                ) {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(false);
-                                  setShowAdminForm(false);
-                                  setShowSupportForm(false);
-                                  setShowClassStatsForm(false);
-                                  setShowAssignmentsForm(false);
-                                  setShowClassroomSpacesForm(false);
-                                  setShowActivityForm(true);
-                                } else if (
-                                  card.name === 'المرافق' ||
-                                  card.name === 'مساحات الفصول' ||
-                                  card.name === 'مساحة الفصول' ||
-                                  card.name === 'بطاقة مساحات الفصول' ||
-                                  card.sheetName === 'مساحات الفصول'
-                                ) {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(false);
-                                  setShowAdminForm(false);
-                                  setShowSupportForm(false);
-                                  setShowClassStatsForm(false);
-                                  setShowAssignmentsForm(false);
-                                  setShowActivityForm(false);
-                                  setShowFinancialCustodyForm(false);
-                                  setShowClassroomSpacesForm(true);
-                                } else if (
-                                  card.name === 'العهدة المالية' ||
-                                  card.name === 'بطاقة العهدة المالية' ||
-                                  card.sheetName === 'العهدة المالية'
-                                ) {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(false);
-                                  setShowAdminForm(false);
-                                  setShowSupportForm(false);
-                                  setShowClassStatsForm(false);
-                                  setShowAssignmentsForm(false);
-                                  setShowActivityForm(false);
-                                  setShowClassroomSpacesForm(false);
-                                  setShowAbsenceLogForm(false);
-                                  setShowFinancialCustodyForm(true);
-                                } else if (
-                                  card.name === 'سجل الغياب' ||
-                                  card.name === 'بطاقة سجل الغياب' ||
-                                  card.sheetName === 'سجل الغياب'
-                                ) {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(false);
-                                  setShowAdminForm(false);
-                                  setShowSupportForm(false);
-                                  setShowClassStatsForm(false);
-                                  setShowAssignmentsForm(false);
-                                  setShowActivityForm(false);
-                                  setShowClassroomSpacesForm(false);
-                                  setShowFinancialCustodyForm(false);
-                                  setShowQudratTahsiliForm(false);
-                                  setShowAbsenceLogForm(true);
-                                } else if (
-                                  card.name === 'قدرات وتحصيلي' ||
-                                  card.name === 'بطاقة قدرات وتحصيلي' ||
-                                  card.sheetName === 'القدرات والتحصيلي'
-                                ) {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(false);
-                                  setShowAdminForm(false);
-                                  setShowSupportForm(false);
-                                  setShowClassStatsForm(false);
-                                  setShowAssignmentsForm(false);
-                                  setShowActivityForm(false);
-                                  setShowClassroomSpacesForm(false);
-                                  setShowFinancialCustodyForm(false);
-                                  setShowAbsenceLogForm(false);
-                                  setShowNafesForm(false);
-                                  setShowExternalEvalForm(false);
-                                  setShowQudratTahsiliForm(true);
-                                } else if (
-                                  card.name === 'نافس' ||
-                                  card.name === 'بطاقة نافس' ||
-                                  card.sheetName === 'نافس'
-                                ) {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(false);
-                                  setShowAdminForm(false);
-                                  setShowSupportForm(false);
-                                  setShowClassStatsForm(false);
-                                  setShowAssignmentsForm(false);
-                                  setShowActivityForm(false);
-                                  setShowClassroomSpacesForm(false);
-                                  setShowFinancialCustodyForm(false);
-                                  setShowAbsenceLogForm(false);
-                                  setShowQudratTahsiliForm(false);
-                                  setShowExternalEvalForm(false);
-                                  setShowNafesForm(true);
-                                } else if (
-                                  card.name === 'تقويم خارجي' ||
-                                  card.name === 'بطاقة تقويم خارجي' ||
-                                  card.sheetName === 'تقويم خارجي'
-                                ) {
-                                  setActiveSheet(null);
-                                  setShowTeacherForm(false);
-                                  setShowAdminForm(false);
-                                  setShowSupportForm(false);
-                                  setShowClassStatsForm(false);
-                                  setShowAssignmentsForm(false);
-                                  setShowActivityForm(false);
-                                  setShowClassroomSpacesForm(false);
-                                  setShowFinancialCustodyForm(false);
-                                  setShowAbsenceLogForm(false);
-                                  setShowQudratTahsiliForm(false);
-                                  setShowNafesForm(false);
-                                  setShowExternalEvalForm(true);
-                                } else {
-                                  loadSheetData(card.name, card.sheetName);
-                                }
-                              }}
-                              className="flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 glass-surface-strong rounded-2xl border border-slate-200/90 shadow-sm hover:shadow-[0_22px_42px_-14px_rgba(37,99,235,0.32)] hover:border-blue-400/90 transition-shadow duration-300 group aspect-square text-center w-full z-10"
-                            >
-                              <div className="icon-orbital-ring p-2.5 lg:p-3 bg-gradient-to-br from-blue-50 to-slate-100 text-blue-600 rounded-xl lg:rounded-2xl group-hover:from-blue-600 group-hover:to-indigo-600 group-hover:text-white group-hover:scale-112 group-hover:-rotate-3 group-hover:shadow-lg group-hover:shadow-blue-500/30 transition-all duration-300 shadow-inner relative z-10">
-                                <card.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-95 drop-shadow-sm transition-transform duration-300 group-hover:scale-105" />
-                              </div>
-                              <span className="text-xs lg:text-sm font-bold text-slate-700 leading-snug group-hover:text-blue-700 px-1 transition-all duration-200 group-hover:-translate-y-0.5 relative z-10">
-                                {card.name}
-                              </span>
-                            </SpotlightCard>
-                          ))}
+                          {whiteCards.filter(card => arabicIncludes(card.name, searchQuery)).map((card, idx) => {
+                            const allowed = isDataCardAllowed(card.name);
+                            return (
+                              <SpotlightCard 
+                                key={card.name || idx}
+                                spotlightTone="blue"
+                                disabled={!allowed}
+                                onClick={() => {
+                                  if (!allowed) return;
+                                  if (card.name === 'بيانات الكادر التعليمي' || card.name === 'بيانات المعلمين') {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(true);
+                                  } else if (card.name === 'بيانات الكادر الإداري' || card.name === 'ادارة المجمع' || card.name === 'إدارة المجمع') {
+                                    setActiveSheet(null);
+                                    setShowAdminForm(true);
+                                  } else if (card.name === 'الخدمات المساندة' || card.sheetName === 'الخدمات المساندة') {
+                                    setActiveSheet(null);
+                                    setShowSupportForm(true);
+                                  } else if (card.name === 'إحصاء الفصول والطلاب' || card.name === 'إحصاء الطلاب' || card.sheetName === 'إحصاء الطلاب' || card.name === 'الطلاب والفصول') {
+                                    setActiveSheet(null);
+                                    setShowClassStatsForm(true);
+                                  } else if (
+                                    card.name === 'بطاقة الاسنادات' || 
+                                    card.name === 'بطاقة الإسنادات' || 
+                                    card.name === 'الاسنادات' || 
+                                    card.name === 'الإسنادات' || 
+                                    card.sheetName === 'الاسنادات' ||
+                                    card.name.includes('اسناد') ||
+                                    card.name.includes('إسناد') ||
+                                    card.sheetName.includes('اسناد') ||
+                                    card.sheetName.includes('إسناد')
+                                  ) {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(false);
+                                    setShowAdminForm(false);
+                                    setShowSupportForm(false);
+                                    setShowClassStatsForm(false);
+                                    setShowActivityForm(false);
+                                    setShowAssignmentsForm(true);
+                                  } else if (
+                                    card.name === 'النشاط' ||
+                                    card.name === 'بطاقة النشاط' ||
+                                    card.name.includes('نشاط') ||
+                                    card.sheetName.includes('نشاط')
+                                  ) {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(false);
+                                    setShowAdminForm(false);
+                                    setShowSupportForm(false);
+                                    setShowClassStatsForm(false);
+                                    setShowAssignmentsForm(false);
+                                    setShowClassroomSpacesForm(false);
+                                    setShowActivityForm(true);
+                                  } else if (
+                                    card.name === 'المرافق' ||
+                                    card.name === 'مساحات الفصول' ||
+                                    card.name === 'مساحة الفصول' ||
+                                    card.name === 'بطاقة مساحات الفصول' ||
+                                    card.sheetName === 'مساحات الفصول'
+                                  ) {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(false);
+                                    setShowAdminForm(false);
+                                    setShowSupportForm(false);
+                                    setShowClassStatsForm(false);
+                                    setShowAssignmentsForm(false);
+                                    setShowActivityForm(false);
+                                    setShowFinancialCustodyForm(false);
+                                    setShowClassroomSpacesForm(true);
+                                  } else if (
+                                    card.name === 'العهدة المالية' ||
+                                    card.name === 'بطاقة العهدة المالية' ||
+                                    card.sheetName === 'العهدة المالية'
+                                  ) {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(false);
+                                    setShowAdminForm(false);
+                                    setShowSupportForm(false);
+                                    setShowClassStatsForm(false);
+                                    setShowAssignmentsForm(false);
+                                    setShowActivityForm(false);
+                                    setShowClassroomSpacesForm(false);
+                                    setShowAbsenceLogForm(false);
+                                    setShowFinancialCustodyForm(true);
+                                  } else if (
+                                    card.name === 'سجل الغياب' ||
+                                    card.name === 'بطاقة سجل الغياب' ||
+                                    card.sheetName === 'سجل الغياب'
+                                  ) {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(false);
+                                    setShowAdminForm(false);
+                                    setShowSupportForm(false);
+                                    setShowClassStatsForm(false);
+                                    setShowAssignmentsForm(false);
+                                    setShowActivityForm(false);
+                                    setShowClassroomSpacesForm(false);
+                                    setShowFinancialCustodyForm(false);
+                                    setShowQudratTahsiliForm(false);
+                                    setShowAbsenceLogForm(true);
+                                  } else if (
+                                    card.name === 'قدرات وتحصيلي' ||
+                                    card.name === 'بطاقة قدرات وتحصيلي' ||
+                                    card.sheetName === 'القدرات والتحصيلي'
+                                  ) {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(false);
+                                    setShowAdminForm(false);
+                                    setShowSupportForm(false);
+                                    setShowClassStatsForm(false);
+                                    setShowAssignmentsForm(false);
+                                    setShowActivityForm(false);
+                                    setShowClassroomSpacesForm(false);
+                                    setShowFinancialCustodyForm(false);
+                                    setShowAbsenceLogForm(false);
+                                    setShowNafesForm(false);
+                                    setShowExternalEvalForm(false);
+                                    setShowQudratTahsiliForm(true);
+                                  } else if (
+                                    card.name === 'نافس' ||
+                                    card.name === 'بطاقة نافس' ||
+                                    card.sheetName === 'نافس'
+                                  ) {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(false);
+                                    setShowAdminForm(false);
+                                    setShowSupportForm(false);
+                                    setShowClassStatsForm(false);
+                                    setShowAssignmentsForm(false);
+                                    setShowActivityForm(false);
+                                    setShowClassroomSpacesForm(false);
+                                    setShowFinancialCustodyForm(false);
+                                    setShowAbsenceLogForm(false);
+                                    setShowQudratTahsiliForm(false);
+                                    setShowExternalEvalForm(false);
+                                    setShowNafesForm(true);
+                                  } else if (
+                                    card.name === 'تقويم خارجي' ||
+                                    card.name === 'بطاقة تقويم خارجي' ||
+                                    card.sheetName === 'تقويم خارجي'
+                                  ) {
+                                    setActiveSheet(null);
+                                    setShowTeacherForm(false);
+                                    setShowAdminForm(false);
+                                    setShowSupportForm(false);
+                                    setShowClassStatsForm(false);
+                                    setShowAssignmentsForm(false);
+                                    setShowActivityForm(false);
+                                    setShowClassroomSpacesForm(false);
+                                    setShowFinancialCustodyForm(false);
+                                    setShowAbsenceLogForm(false);
+                                    setShowQudratTahsiliForm(false);
+                                    setShowNafesForm(false);
+                                    setShowExternalEvalForm(true);
+                                  } else {
+                                    loadSheetData(card.name, card.sheetName);
+                                  }
+                                }}
+                                className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 glass-surface-strong rounded-2xl border border-slate-200/90 shadow-sm ${
+                                  allowed ? 'hover:shadow-[0_22px_42px_-14px_rgba(37,99,235,0.32)] hover:border-blue-400/90 group' : ''
+                                } transition-shadow duration-300 aspect-square text-center w-full z-10`}
+                              >
+                                {!allowed && (
+                                  <span className="absolute top-2 left-2 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800/85 text-white text-[10px] font-black shadow-xs">
+                                    <Lock size={10} />
+                                    <span>غير مفعل</span>
+                                  </span>
+                                )}
+                                <div className="icon-orbital-ring p-2.5 lg:p-3 bg-gradient-to-br from-blue-50 to-slate-100 text-blue-600 rounded-xl lg:rounded-2xl group-hover:from-blue-600 group-hover:to-indigo-600 group-hover:text-white group-hover:scale-112 group-hover:-rotate-3 group-hover:shadow-lg group-hover:shadow-blue-500/30 transition-all duration-300 shadow-inner relative z-10">
+                                  <card.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-95 drop-shadow-sm transition-transform duration-300 group-hover:scale-105" />
+                                </div>
+                                <span className="text-xs lg:text-sm font-bold text-slate-700 leading-snug group-hover:text-blue-700 px-1 transition-all duration-200 group-hover:-translate-y-0.5 relative z-10">
+                                  {card.name}
+                                </span>
+                              </SpotlightCard>
+                            );
+                          })}
                         </motion.div>
                       )}
 
@@ -6334,40 +6903,56 @@ function App() {
                                   const subCards = reportSubCards[card.name];
                                   if (subCards && subCards.some(sub => arabicIncludes(sub.name, searchQuery))) return true;
                                   return false;
-                                }).map((card, idx) => (
-                                  <SpotlightCard 
-                                    key={card.name || idx}
-                                    spotlightTone="light"
-                                    hasSubCards={Boolean(reportSubCards[card.name])}
-                                    onClick={() => {
-                                      if (reportSubCards[card.name]) {
-                                        setActiveReportCategory(card.name);
-                                      } else {
-                                        loadSheetData(card.name, card.sheetName);
-                                      }
-                                    }}
-                                    className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 ${card.bgClass} rounded-2xl border ${card.borderClass} shadow-md hover:shadow-2xl transition-shadow duration-300 group aspect-square text-center w-full z-10`}
-                                  >
-                                    <div className={`icon-orbital-ring p-2.5 lg:p-3 bg-white/20 text-white rounded-xl lg:rounded-2xl backdrop-blur-sm group-hover:bg-white ${card.iconHoverText} group-hover:scale-112 group-hover:rotate-3 group-hover:shadow-lg transition-all duration-300 shadow-inner relative z-10`}>
-                                      <card.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-100 drop-shadow-sm transition-transform duration-300 group-hover:scale-105" />
-                                    </div>
-                                    <span className="text-xs lg:text-sm font-bold text-white leading-snug px-1 transition-transform duration-200 group-hover:-translate-y-0.5 relative z-10 drop-shadow-xs">
-                                      {card.name}
-                                    </span>
-                                  </SpotlightCard>
-                                ))
+                                }).map((card, idx) => {
+                                  const allowed = isReportCardAllowed(card.name);
+                                  return (
+                                    <SpotlightCard 
+                                      key={card.name || idx}
+                                      spotlightTone="light"
+                                      hasSubCards={Boolean(reportSubCards[card.name])}
+                                      disabled={!allowed}
+                                      onClick={() => {
+                                        if (!allowed) return;
+                                        if (reportSubCards[card.name]) {
+                                          setActiveReportCategory(card.name);
+                                        } else {
+                                          loadSheetData(card.name, card.sheetName);
+                                        }
+                                      }}
+                                      className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 ${card.bgClass} rounded-2xl border ${card.borderClass} shadow-md ${
+                                        allowed ? 'hover:shadow-2xl group' : ''
+                                      } transition-shadow duration-300 aspect-square text-center w-full z-10`}
+                                    >
+                                      {!allowed && (
+                                        <span className="absolute top-2 left-2 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900/85 text-white text-[10px] font-black shadow-xs">
+                                          <Lock size={10} />
+                                          <span>غير مفعل</span>
+                                        </span>
+                                      )}
+                                      <div className={`icon-orbital-ring p-2.5 lg:p-3 bg-white/20 text-white rounded-xl lg:rounded-2xl backdrop-blur-sm group-hover:bg-white ${card.iconHoverText} group-hover:scale-112 group-hover:rotate-3 group-hover:shadow-lg transition-all duration-300 shadow-inner relative z-10`}>
+                                        <card.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-100 drop-shadow-sm transition-transform duration-300 group-hover:scale-105" />
+                                      </div>
+                                      <span className="text-xs lg:text-sm font-bold text-white leading-snug px-1 transition-transform duration-200 group-hover:-translate-y-0.5 relative z-10 drop-shadow-xs">
+                                        {card.name}
+                                      </span>
+                                    </SpotlightCard>
+                                  );
+                                })
                               ) : (
                                 reportSubCards[activeReportCategory]?.filter(subCard => arabicIncludes(subCard.name, searchQuery)).map((subCard, idx) => {
                                   const parentCard = blueCards.find(c => c.name === activeReportCategory);
                                   const bgClass = parentCard?.bgClass || 'bg-blue-600';
                                   const borderClass = parentCard?.borderClass || 'border-blue-700';
                                   const iconHoverText = parentCard?.iconHoverText || 'group-hover:text-blue-600';
+                                  const allowed = isReportSubCardAllowed(activeReportCategory, subCard.name);
 
                                   return (
                                     <SpotlightCard 
                                       key={subCard.name || idx}
                                       spotlightTone="light"
+                                      disabled={!allowed}
                                       onClick={() => {
+                                        if (!allowed) return;
                                         if (
                                           subCard.name === 'بطاقة الاسنادات' || 
                                           subCard.name === 'بطاقة الإسنادات' || 
@@ -6389,8 +6974,16 @@ function App() {
                                           loadSheetData(subCard.name, subCard.sheetName);
                                         }
                                       }}
-                                      className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 ${bgClass} rounded-2xl border ${borderClass} shadow-md hover:shadow-2xl transition-shadow duration-300 group aspect-square text-center w-full z-10`}
+                                      className={`flex flex-col items-center justify-center gap-2 lg:gap-3 p-2 lg:p-4 ${bgClass} rounded-2xl border ${borderClass} shadow-md ${
+                                        allowed ? 'hover:shadow-2xl group' : ''
+                                      } transition-shadow duration-300 aspect-square text-center w-full z-10`}
                                     >
+                                      {!allowed && (
+                                        <span className="absolute top-2 left-2 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900/85 text-white text-[10px] font-black shadow-xs">
+                                          <Lock size={10} />
+                                          <span>غير مفعل</span>
+                                        </span>
+                                      )}
                                       <div className={`icon-orbital-ring p-2.5 lg:p-3 bg-white/20 text-white rounded-xl lg:rounded-2xl backdrop-blur-sm group-hover:bg-white ${iconHoverText} group-hover:scale-112 group-hover:rotate-3 group-hover:shadow-lg transition-all duration-300 shadow-inner relative z-10`}>
                                         <subCard.icon className="w-7 h-7 lg:w-9 lg:h-9 opacity-100 drop-shadow-sm transition-transform duration-300 group-hover:scale-105" />
                                       </div>
@@ -6425,10 +7018,10 @@ function App() {
             {/* شاشة بطاقة بيانات الكادر التعليمي (شاشة طولية للإدخال والحفظ مع إخفاء الجداول والبيانات القديمة تماماً) */}
             {showTeacherForm && (
               <TeacherFormScreen
-                key={`teacher_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`teacher_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowTeacherForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6436,10 +7029,10 @@ function App() {
             {/* شاشة بطاقة بيانات الكادر الإداري (شاشة منبثقة للإدخال والحفظ مع إخفاء البيانات القديمة وخاصة بالكادر الإداري فقط) */}
             {showAdminForm && (
               <AdminFormScreen
-                key={`admin_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`admin_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowAdminForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6447,21 +7040,22 @@ function App() {
             {/* شاشة بطاقة بيانات الخدمات المساندة (شاشة منبثقة للإدخال والحفظ مع إخفاء البيانات القديمة وخاصة بالخدمات المساندة فقط) */}
             {showSupportForm && (
               <SupportFormScreen
-                key={`support_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`support_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowSupportForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
 
-            {/* شاشة بطاقة إحصاء الفصول والطلاب (شاشة منبثقة للإدخال والحفظ وتحديث البيانات) */}
+            {/* شاشة بطاقة إحصاء الفصول والطلاب (فصل أول وفصل ثاني مستقلان للمقارنة) */}
             {showClassStatsForm && (
               <ClassStatsFormScreen
-                key={`stats_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`stats_${activeAcademicYear}_${activeComplexName}_${academicSemester}`}
                 onBack={() => setShowClassStatsForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
+                initialSemester={academicSemester}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6469,10 +7063,10 @@ function App() {
             {/* شاشة بطاقة الإسنادات وتوزيع عدد الحصص اليومية */}
             {showAssignmentsForm && (
               <AssignmentsScreen
-                key={`assign_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`assign_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowAssignmentsForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6480,10 +7074,10 @@ function App() {
             {/* شاشة بطاقة النشاط والبرامج الطلابية */}
             {showActivityForm && (
               <ActivityScreen
-                key={`activity_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`activity_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowActivityForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6491,10 +7085,10 @@ function App() {
             {/* شاشة بطاقة مساحات الفصول والمرافق */}
             {showClassroomSpacesForm && (
               <ClassroomSpacesScreen
-                key={`spaces_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`spaces_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowClassroomSpacesForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6502,10 +7096,10 @@ function App() {
             {/* شاشة بطاقة العهدة المالية */}
             {showFinancialCustodyForm && (
               <FinancialCustodyScreen
-                key={`custody_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`custody_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowFinancialCustodyForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6513,10 +7107,10 @@ function App() {
             {/* شاشة بطاقة سجل الغياب */}
             {showAbsenceLogForm && (
               <AbsenceLogScreen
-                key={`absence_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`absence_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowAbsenceLogForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6524,10 +7118,10 @@ function App() {
             {/* شاشة بطاقة قدرات وتحصيلي */}
             {showQudratTahsiliForm && (
               <QudratTahsiliScreen
-                key={`qudrat_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`qudrat_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowQudratTahsiliForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6535,10 +7129,10 @@ function App() {
             {/* شاشة بطاقة نافس */}
             {showNafesForm && (
               <NafesScreen
-                key={`nafes_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`nafes_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowNafesForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6546,10 +7140,10 @@ function App() {
             {/* شاشة بطاقة تقويم خارجي */}
             {showExternalEvalForm && (
               <ExternalEvaluationScreen
-                key={`exteval_${activeAcademicYear}_${user?.complex || complexName}`}
+                key={`exteval_${activeAcademicYear}_${activeComplexName}`}
                 onBack={() => setShowExternalEvalForm(false)}
                 academicYear={activeAcademicYear}
-                complexName={user?.complex || complexName}
+                complexName={activeComplexName}
                 isAdmin={user?.role === 'admin'}
               />
             )}
@@ -6560,7 +7154,7 @@ function App() {
             <PendingTransfersModal
               isOpen={showPendingTransfersModal}
               onClose={() => setShowPendingTransfersModal(false)}
-              currentComplex={user?.complex || complexName}
+              currentComplex={activeComplexName}
               isAdmin={user?.role === 'admin'}
               pendingRequests={pendingTransfers}
               onApprove={handleApproveTransfer}
@@ -6592,7 +7186,7 @@ function App() {
                       </h2>
                       <div className="flex items-center gap-2 mt-1">
                         <span className="text-xs bg-blue-50 text-blue-700 font-bold px-2.5 py-0.5 rounded-full border border-blue-100">
-                          {user?.complex || complexName}
+                          {activeComplexName}
                         </span>
                         <span className="text-xs bg-emerald-50 text-emerald-700 font-bold px-2.5 py-0.5 rounded-full border border-emerald-100">
                           {academicYear}

@@ -1,11 +1,20 @@
 import { db } from './firebase';
 export { db };
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, query, where, getDoc, setDoc } from 'firebase/firestore';
+import { normalizeArabic } from './arabicUtils';
 
 const usersCol = collection(db, 'users');
 
+export const SYSTEM_ADMIN_LOGIN_OPTION = 'مسؤول النظام';
+
+export interface UserPermissions {
+  allCards?: boolean;
+  dataCards: string[];
+  reportCards: string[];
+}
+
 const DEFAULT_USERS = [
-  { username: "admin", password: "admin123", role: "admin", complex: "كل المجمعات" },
+  { username: "admin", password: "admin123", role: "admin", complex: "جميع المجمعات" },
   { username: "Masry", password: "Masry127", role: "user", complex: "دار القلم" }
 ];
 
@@ -42,19 +51,79 @@ export const warmUpAuthConnection = () => {
   getDoc(doc(db, 'users', '__warmup__')).catch(() => {});
 };
 
-export const loginUser = async (username: string, password: string): Promise<any> => {
+const validateUserComplexBinding = (
+  userData: any,
+  selectedComplex?: string
+): { valid: boolean; error?: string } => {
+  const cleanSelected = (selectedComplex || '').trim();
+  if (!cleanSelected) {
+    return { valid: false, error: 'يرجى اختيار اسم المجمع أو مسؤول النظام أولاً' };
+  }
+
+  const userRole = String(userData?.role || '').trim().toLowerCase();
+  const userComplex = String(userData?.complex || '').trim();
+  const isAdminAccount =
+    userRole === 'admin' ||
+    normalizeArabic(userComplex) === normalizeArabic('كل المجمعات') ||
+    normalizeArabic(userComplex) === normalizeArabic('جميع المجمعات') ||
+    normalizeArabic(userComplex) === normalizeArabic(SYSTEM_ADMIN_LOGIN_OPTION);
+
+  if (normalizeArabic(cleanSelected) === normalizeArabic(SYSTEM_ADMIN_LOGIN_OPTION)) {
+    if (isAdminAccount) {
+      return { valid: true };
+    }
+    return {
+      valid: false,
+      error: 'هذا الحساب غير مصرح له بالدخول كمسؤول نظام، يرجى اختيار المجمع المرتبط بحسابك'
+    };
+  }
+
+  if (isAdminAccount) {
+    return {
+      valid: false,
+      error: 'حساب مسؤول النظام يتم الدخول به عبر اختيار «مسؤول النظام» من القائمة'
+    };
+  }
+
+  if (normalizeArabic(userComplex) === normalizeArabic(cleanSelected)) {
+    return { valid: true };
+  }
+
+  return {
+    valid: false,
+    error: `اسم المستخدم أو كلمة المرور غير مرتبطة بمجمع «${cleanSelected}»`
+  };
+};
+
+export const loginUser = async (
+  username: string,
+  password: string,
+  selectedComplex?: string
+): Promise<any> => {
   const cleanUser = username.trim();
   const cleanPass = password.trim();
+  const cleanComplex = (selectedComplex || '').trim();
+
+  if (!cleanComplex) {
+    return { success: false, error: 'يرجى اختيار اسم المجمع أو مسؤول النظام أولاً' };
+  }
+
+  let credentialMatchedMismatchError: string | null = null;
+
   try {
     const q = query(usersCol, where("username", "==", cleanUser));
     const snapshot = await getDocs(q);
     if (!snapshot.empty) {
-      const matchedDoc = snapshot.docs.find((d) => {
-        const data = d.data();
-        return data.password === cleanPass || String(data.password || '') === cleanPass;
-      });
-      if (matchedDoc) {
-        return { success: true, ...matchedDoc.data() };
+      const passwordMatchedDocs = snapshot.docs
+        .map((d) => d.data())
+        .filter((data) => data.password === cleanPass || String(data.password || '') === cleanPass);
+
+      for (const data of passwordMatchedDocs) {
+        const check = validateUserComplexBinding(data, cleanComplex);
+        if (check.valid) {
+          return { success: true, ...data };
+        }
+        credentialMatchedMismatchError = check.error || null;
       }
     }
   } catch (err) {
@@ -63,19 +132,47 @@ export const loginUser = async (username: string, password: string): Promise<any
 
   // Fallback to local users
   const localUsers = getLocalUsers();
-  const found = localUsers.find((u: any) => u.username === cleanUser && String(u.password) === cleanPass);
-  if (found) {
-    return { success: true, ...found };
+  const localMatches = localUsers.filter(
+    (u: any) => u.username === cleanUser && String(u.password) === cleanPass
+  );
+  for (const found of localMatches) {
+    const check = validateUserComplexBinding(found, cleanComplex);
+    if (check.valid) {
+      return { success: true, ...found };
+    }
+    if (!credentialMatchedMismatchError) {
+      credentialMatchedMismatchError = check.error || null;
+    }
+  }
+
+  if (credentialMatchedMismatchError) {
+    return { success: false, error: credentialMatchedMismatchError };
   }
 
   return { success: false, error: 'اسم المستخدم أو كلمة المرور غير صحيحة' };
 };
 
-export const addUser = async (username: string, password: string, role: string, complex: string): Promise<any> => {
+export const addUser = async (
+  username: string,
+  password: string,
+  role: string,
+  complex: string,
+  permissions?: UserPermissions
+): Promise<any> => {
   const cleanUser = username.trim();
   const localUsers = getLocalUsers();
   if (localUsers.some((u: any) => u.username === cleanUser)) {
     return { success: false, error: 'اسم المستخدم موجود بالفعل' };
+  }
+
+  const newUserRecord: Record<string, any> = {
+    username: cleanUser,
+    password,
+    role: role || 'user',
+    complex: complex || 'كل المجمعات'
+  };
+  if (permissions) {
+    newUserRecord.permissions = permissions;
   }
 
   try {
@@ -84,22 +181,25 @@ export const addUser = async (username: string, password: string, role: string, 
     if (!snapshot.empty) {
       return { success: false, error: 'اسم المستخدم موجود بالفعل' };
     }
-    await addDoc(usersCol, { username: cleanUser, password, role: role || 'user', complex: complex || 'كل المجمعات' });
+    await addDoc(usersCol, newUserRecord);
   } catch (err) {
     console.warn('Firestore addUser failed, saving locally:', err);
   }
 
-  localUsers.push({ username: cleanUser, password, role: role || 'user', complex: complex || 'كل المجمعات' });
+  localUsers.push(newUserRecord);
   saveLocalUsers(localUsers);
   return { success: true, message: 'تم إضافة المستخدم بنجاح' };
 };
 
-export const updateUser = async (oldUsername: string, newUsername?: string, newPassword?: string, newComplex?: string): Promise<any> => {
+export const updateUser = async (
+  oldUsername: string,
+  newUsername?: string,
+  newPassword?: string,
+  newComplex?: string,
+  newPermissions?: UserPermissions
+): Promise<any> => {
   const localUsers = getLocalUsers();
   const idx = localUsers.findIndex((u: any) => u.username === oldUsername);
-  if (idx === -1) {
-    return { success: false, error: 'المستخدم غير موجود' };
-  }
 
   if (newUsername && newUsername !== oldUsername) {
     if (localUsers.some((u: any) => u.username === newUsername)) {
@@ -107,11 +207,15 @@ export const updateUser = async (oldUsername: string, newUsername?: string, newP
     }
   }
 
-  if (newUsername) localUsers[idx].username = newUsername;
-  if (newPassword) localUsers[idx].password = newPassword;
-  if (newComplex) localUsers[idx].complex = newComplex;
-  saveLocalUsers(localUsers);
+  if (idx !== -1) {
+    if (newUsername) localUsers[idx].username = newUsername;
+    if (newPassword) localUsers[idx].password = newPassword;
+    if (newComplex) localUsers[idx].complex = newComplex;
+    if (newPermissions !== undefined) localUsers[idx].permissions = newPermissions;
+    saveLocalUsers(localUsers);
+  }
 
+  let updatedRemote = false;
   try {
     const q = query(usersCol, where("username", "==", oldUsername));
     const snapshot = await getDocs(q);
@@ -121,10 +225,16 @@ export const updateUser = async (oldUsername: string, newUsername?: string, newP
       if (newUsername) updateData.username = newUsername;
       if (newPassword) updateData.password = newPassword;
       if (newComplex) updateData.complex = newComplex;
+      if (newPermissions !== undefined) updateData.permissions = newPermissions;
       await updateDoc(doc(db, 'users', userDoc.id), updateData);
+      updatedRemote = true;
     }
   } catch (err) {
     console.warn('Firestore updateUser failed, updated locally:', err);
+  }
+
+  if (idx === -1 && !updatedRemote) {
+    return { success: false, error: 'المستخدم غير موجود' };
   }
 
   return { success: true, message: 'تم تحديث البيانات بنجاح' };
@@ -171,16 +281,53 @@ export const getYearScopedStorageKey = (baseKey: string, academicYear?: string):
   return `${baseKey}_${cleanYear.replace(/\//g, '-')}`;
 };
 
-const getExcelDocId = (academicYear?: string): string => {
-  const cleanYear = (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
-  if (!cleanYear || cleanYear === LEGACY_DEFAULT_ACADEMIC_YEAR) {
-    return 'data_xlsx';
+// التحقق الصارم من مطابقة المجمع لعزل بيانات كل مجمع بشكل مستقل تماماً
+export const matchesComplex = (recordComplex: string | undefined, selectedComplex?: string): boolean => {
+  const target = (selectedComplex || '').trim();
+  if (!target || target === 'كل المجمعات' || target === 'جميع المجمعات') {
+    return true;
   }
-  return `data_xlsx_${cleanYear.replace(/\//g, '-')}`;
+  const rec = (recordComplex || '').trim();
+  if (!rec) {
+    // السجلات القديمة التي لا تحمل اسم مجمع تتبع مجمع دار القلم فقط
+    return normalizeArabic(target) === normalizeArabic('دار القلم');
+  }
+  return normalizeArabic(rec) === normalizeArabic(target);
 };
 
-// Excel File Management (scoped per academic year)
-export const saveExcelToFirestore = async (arrayBuffer: ArrayBuffer, academicYear?: string): Promise<any> => {
+export const DEFAULT_SEMESTER = 'الفصل الدراسي الأول';
+
+export const matchesSemester = (recordSemester?: string, selectedSemester?: string): boolean => {
+  const target = (selectedSemester || DEFAULT_SEMESTER).trim();
+  const rec = (recordSemester || DEFAULT_SEMESTER).trim();
+  return normalizeArabic(rec) === normalizeArabic(target);
+};
+
+const getExcelDocId = (academicYear?: string, complexName?: string): string => {
+  const cleanYear = (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
+  const cleanComplex = (complexName || '').trim();
+  const isLegacyDefaultComplex =
+    !cleanComplex ||
+    cleanComplex === 'كل المجمعات' ||
+    cleanComplex === 'جميع المجمعات' ||
+    normalizeArabic(cleanComplex) === normalizeArabic('دار القلم');
+
+  const baseId = isLegacyDefaultComplex
+    ? 'data_xlsx'
+    : `data_xlsx_${cleanComplex.replace(/[\/\s]+/g, '_')}`;
+
+  if (!cleanYear || cleanYear === LEGACY_DEFAULT_ACADEMIC_YEAR) {
+    return baseId;
+  }
+  return `${baseId}_${cleanYear.replace(/\//g, '-')}`;
+};
+
+// Excel File Management (scoped per complex & academic year)
+export const saveExcelToFirestore = async (
+  arrayBuffer: ArrayBuffer,
+  academicYear?: string,
+  complexName?: string
+): Promise<any> => {
   let binary = '';
   const bytes = new Uint8Array(arrayBuffer);
   const len = bytes.byteLength;
@@ -189,16 +336,17 @@ export const saveExcelToFirestore = async (arrayBuffer: ArrayBuffer, academicYea
   }
   const base64String = btoa(binary);
   
-  await setDoc(doc(db, 'files', getExcelDocId(academicYear)), {
+  await setDoc(doc(db, 'files', getExcelDocId(academicYear, complexName)), {
     content: base64String,
+    complexName: (complexName || 'دار القلم').trim(),
     academicYear: (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim(),
     updatedAt: new Date().toISOString()
   });
   return { success: true };
 };
 
-export const loadExcelFromFirestore = async (academicYear?: string) => {
-  const fileDoc = await getDoc(doc(db, 'files', getExcelDocId(academicYear)));
+export const loadExcelFromFirestore = async (academicYear?: string, complexName?: string) => {
+  const fileDoc = await getDoc(doc(db, 'files', getExcelDocId(academicYear, complexName)));
   if (fileDoc.exists()) {
     const base64String = fileDoc.data().content;
     const binaryString = atob(base64String);
@@ -369,6 +517,7 @@ export interface ClassStatsRecord {
   id?: string;
   complexName?: string;
   academicYear?: string;
+  semester?: string;          // الفصل الدراسي: الفصل الدراسي الأول / الفصل الدراسي الثاني (خاص بإحصاء الطلاب فقط)
   track: string;              // المسار العام: أهلي / دولي / ...
   section: string;            // القسم: بنين / بنات
   stage: string;              // المرحلة: تمهيدي / ابتدائي / متوسط / ثانوي
@@ -392,10 +541,11 @@ export interface ClassStatsRecord {
 const classStatsCol = collection(db, 'classes_stats');
 
 export const saveClassStatsToFirestore = async (stats: ClassStatsRecord): Promise<any> => {
-  const docRef = await addDoc(classStatsCol, {
+  const docRef = await addDoc(classStatsCol, sanitizeForFirestore({
     ...stats,
+    semester: stats.semester || DEFAULT_SEMESTER,
     createdAt: new Date().toISOString()
-  });
+  }));
   return { success: true, id: docRef.id };
 };
 
@@ -410,10 +560,10 @@ export const deleteClassStatsFromFirestore = async (id: string): Promise<any> =>
 };
 
 export const updateClassStatsInFirestore = async (id: string, stats: Partial<ClassStatsRecord>): Promise<any> => {
-  await updateDoc(doc(db, 'classes_stats', id), {
+  await updateDoc(doc(db, 'classes_stats', id), sanitizeForFirestore({
     ...stats,
     updatedAt: new Date().toISOString()
-  });
+  }));
   return { success: true };
 };
 
@@ -708,32 +858,32 @@ export const getAllStaffTeachers = async (
   try {
     const fsList = await getTeachersFromFirestore();
     const map = new Map<string, TeacherRecord>();
+    const makeTeacherKey = (t: TeacherRecord) => {
+      const cpx = (t.complexName || 'دار القلم').trim();
+      const ident = t.id || (t.jobNum ? String(t.jobNum).trim() : '') || (t.name ? String(t.name).trim() : '');
+      return ident ? `${cpx}::${ident}` : '';
+    };
     localList.forEach(t => {
-      const key = (t.jobNum ? String(t.jobNum).trim() : '') || (t.name ? String(t.name).trim() : '');
+      const key = makeTeacherKey(t);
       if (key) map.set(key, t);
     });
     fsList
       .filter(t => t && matchesAcademicYear(t.academicYear, targetYear))
       .forEach(t => {
-        const key = (t.jobNum ? String(t.jobNum).trim() : '') || (t.name ? String(t.name).trim() : '');
+        const key = makeTeacherKey(t);
         if (key) map.set(key, { ...t, id: t.id });
       });
     const merged = Array.from(map.values());
-    if (!complexName || complexName === 'كل المجمعات') {
-      return merged;
-    }
-    return merged.filter(t => !t.complexName || t.complexName === complexName || (complexName === 'دار القلم' && !t.complexName));
+    return merged.filter(t => matchesComplex(t.complexName, complexName));
   } catch (err) {
-    if (!complexName || complexName === 'كل المجمعات') {
-      return localList;
-    }
-    return localList.filter(t => !t.complexName || t.complexName === complexName || (complexName === 'دار القلم' && !t.complexName));
+    return localList.filter(t => matchesComplex(t.complexName, complexName));
   }
 };
 
 export const getAllClassStatsForYear = async (
   complexName?: string,
-  academicYear?: string
+  academicYear?: string,
+  semester?: string
 ): Promise<ClassStatsRecord[]> => {
   const targetYear = (academicYear || LEGACY_DEFAULT_ACADEMIC_YEAR).trim();
   const storageKey = getYearScopedStorageKey('registered_classes_stats_v1', targetYear);
@@ -750,7 +900,19 @@ export const getAllClassStatsForYear = async (
   } catch {}
 
   const makeKey = (r: ClassStatsRecord) =>
-    r.id || `${r.complexName || ''}_${r.track || ''}_${r.section || ''}_${r.stage || ''}_${r.grade || ''}_${r.secondaryTrack || ''}`;
+    r.id || `${r.complexName || 'دار القلم'}_${r.semester || DEFAULT_SEMESTER}_${r.track || ''}_${r.section || ''}_${r.stage || ''}_${r.grade || ''}_${r.secondaryTrack || ''}`;
+
+  const deduplicateLatestSemester = (list: ClassStatsRecord[]): ClassStatsRecord[] => {
+    const byGrade = new Map<string, ClassStatsRecord>();
+    // نمر على الفصل الأول أولاً ثم الفصل الثاني بحيث يعتمد العدد الأحدث لكل صف بدون تكرار أو مضاعفة
+    const sem1 = list.filter(r => matchesSemester(r.semester, 'الفصل الدراسي الأول'));
+    const sem2 = list.filter(r => matchesSemester(r.semester, 'الفصل الدراسي الثاني'));
+    const gradeKey = (r: ClassStatsRecord) =>
+      `${(r.complexName || 'دار القلم').trim()}_${(r.track || '').trim()}_${(r.section || '').trim()}_${(r.stage || '').trim()}_${(r.grade || '').trim()}_${(r.secondaryTrack || '').trim()}`;
+    sem1.forEach(r => byGrade.set(gradeKey(r), r));
+    sem2.forEach(r => byGrade.set(gradeKey(r), r));
+    return Array.from(byGrade.values());
+  };
 
   try {
     const fsList = await getClassStatsFromFirestore();
@@ -766,16 +928,15 @@ export const getAllClassStatsForYear = async (
         map.set(makeKey(r), { ...r, id: r.id });
       });
 
-    const merged = Array.from(map.values());
-    if (!complexName || complexName === 'كل المجمعات') {
-      return merged;
-    }
-    return merged.filter(r => r.complexName === complexName || (!r.complexName && complexName === 'دار القلم'));
+    const merged = Array.from(map.values()).filter(r => matchesComplex(r.complexName, complexName));
+    return semester
+      ? merged.filter(r => matchesSemester(r.semester, semester))
+      : deduplicateLatestSemester(merged);
   } catch (err) {
-    if (!complexName || complexName === 'كل المجمعات') {
-      return localList;
-    }
-    return localList.filter(r => r.complexName === complexName || (!r.complexName && complexName === 'دار القلم'));
+    const filtered = localList.filter(r => matchesComplex(r.complexName, complexName));
+    return semester
+      ? filtered.filter(r => matchesSemester(r.semester, semester))
+      : deduplicateLatestSemester(filtered);
   }
 };
 
@@ -800,30 +961,25 @@ export const getAllStaffAdmins = async (
   try {
     const fsList = await getAdminsFromFirestore();
     const map = new Map<string, AdminRecord>();
+    const makeAdminKey = (a: AdminRecord) => {
+      const cpx = (a.complexName || 'دار القلم').trim();
+      const ident = a.id || (a.jobNum ? String(a.jobNum).trim() : '') || (a.name ? String(a.name).trim() : '');
+      return ident ? `${cpx}::${ident}` : '';
+    };
     localList.forEach(a => {
-      const key = (a.jobNum ? String(a.jobNum).trim() : '') || (a.name ? String(a.name).trim() : '');
+      const key = makeAdminKey(a);
       if (key) map.set(key, a);
     });
     fsList
       .filter(a => a && matchesAcademicYear(a.academicYear, targetYear))
       .forEach(a => {
-        const key = (a.jobNum ? String(a.jobNum).trim() : '') || (a.name ? String(a.name).trim() : '');
+        const key = makeAdminKey(a);
         if (key) map.set(key, { ...a, id: a.id });
       });
     const merged = Array.from(map.values());
-    if (!complexName || complexName === 'كل المجمعات') {
-      return merged;
-    }
-    return merged.filter(
-      a => !a.complexName || a.complexName === complexName || (complexName === 'دار القلم' && !a.complexName)
-    );
+    return merged.filter(a => matchesComplex(a.complexName, complexName));
   } catch (err) {
-    if (!complexName || complexName === 'كل المجمعات') {
-      return localList;
-    }
-    return localList.filter(
-      a => !a.complexName || a.complexName === complexName || (complexName === 'دار القلم' && !a.complexName)
-    );
+    return localList.filter(a => matchesComplex(a.complexName, complexName));
   }
 };
 

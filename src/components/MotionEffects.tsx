@@ -170,6 +170,7 @@ interface SpotlightCardProps {
   className?: string;
   spotlightTone?: 'blue' | 'light';
   hasSubCards?: boolean;
+  disabled?: boolean;
   children: React.ReactNode;
 }
 
@@ -178,6 +179,7 @@ export const SpotlightCard: React.FC<SpotlightCardProps> = ({
   className = '',
   spotlightTone = 'blue',
   hasSubCards = false,
+  disabled = false,
   children,
 }) => {
   const cardRef = useRef<HTMLButtonElement | null>(null);
@@ -204,6 +206,7 @@ export const SpotlightCard: React.FC<SpotlightCardProps> = ({
   const spotlightBg = useMotionTemplate`radial-gradient(220px circle at ${mouseX}px ${mouseY}px, ${spotlightColor}, transparent 74%)`;
 
   const handleMouseMove = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (disabled) return;
     const rect = cardRef.current?.getBoundingClientRect();
     if (!rect) return;
     const x = e.clientX - rect.left;
@@ -219,25 +222,40 @@ export const SpotlightCard: React.FC<SpotlightCardProps> = ({
     normY.set(0);
   };
 
-  const sheenClass = spotlightTone === 'light' ? 'card-sheen-light' : 'card-sheen-hover';
+  const sheenClass = disabled
+    ? ''
+    : spotlightTone === 'light'
+      ? 'card-sheen-light'
+      : 'card-sheen-hover';
 
   return (
     <motion.button
       ref={cardRef}
       type="button"
-      onClick={onClick}
+      disabled={disabled}
+      aria-disabled={disabled}
+      onClick={() => {
+        if (disabled) return;
+        onClick();
+      }}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       variants={cardItemVariants}
-      whileHover={{ y: -8, scale: 1.032 }}
-      whileTap={{ scale: 0.965 }}
+      whileHover={disabled ? undefined : { y: -8, scale: 1.032 }}
+      whileTap={disabled ? undefined : { scale: 0.965 }}
       transition={{ type: 'spring', stiffness: 430, damping: 24 }}
-      style={{
-        rotateX: smoothRotateX,
-        rotateY: smoothRotateY,
-        transformPerspective: 920,
-      }}
-      className={`relative overflow-hidden cursor-pointer will-change-transform ${sheenClass} ${className}`}
+      style={
+        disabled
+          ? undefined
+          : {
+              rotateX: smoothRotateX,
+              rotateY: smoothRotateY,
+              transformPerspective: 920,
+            }
+      }
+      className={`relative overflow-hidden will-change-transform ${
+        disabled ? 'cursor-not-allowed opacity-45 grayscale-[85%] select-none' : `cursor-pointer ${sheenClass}`
+      } ${className}`}
     >
       {/* Soft Corner Radial Aura (Zero-blur GPU gradient) */}
       <span

@@ -4,7 +4,8 @@ import {
   BarChart3, Save, Compass, Users, BookOpen, 
   Layers, Check, X, Trash2, Edit3, AlertCircle, 
   Search, Plus, Sparkles, GraduationCap, School,
-  UserCheck, UserX, Calculator, RefreshCw, ChevronDown
+  UserCheck, UserX, Calculator, RefreshCw, ChevronDown,
+  ArrowLeftRight, TrendingUp, TrendingDown, Minus, CalendarDays
 } from 'lucide-react';
 import { 
   ClassStatsRecord, 
@@ -13,6 +14,9 @@ import {
   deleteClassStatsFromFirestore,
   updateClassStatsInFirestore,
   matchesAcademicYear,
+  matchesComplex,
+  matchesSemester,
+  DEFAULT_SEMESTER,
   getYearScopedStorageKey
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
@@ -40,6 +44,7 @@ interface ClassStatsFormScreenProps {
   academicYear: string;
   complexName: string;
   isAdmin?: boolean;
+  initialSemester?: 'الفصل الدراسي الأول' | 'الفصل الدراسي الثاني';
 }
 
 interface LoadedClassStats extends ClassStatsRecord {
@@ -68,10 +73,25 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
   onBack,
   academicYear,
   complexName,
-  isAdmin = true
+  isAdmin = true,
+  initialSemester = 'الفصل الدراسي الأول'
 }) => {
   // قفل تمرير الصفحة الرئيسية في الخلفية عند فتح هذه النافذة المنبثقة
   useBodyScrollLock(true);
+
+  // الفصل الدراسي المحدد لإحصاء الطلاب (منفصل بين الفصل الأول والثاني للمقارنة)
+  const [selectedSemester, setSelectedSemester] = useState<'الفصل الدراسي الأول' | 'الفصل الدراسي الثاني'>(
+    initialSemester || 'الفصل الدراسي الأول'
+  );
+  const [activeTab, setActiveTab] = useState<'entry' | 'compare'>('entry');
+  const [compareSectionFilter, setCompareSectionFilter] = useState<string>('الكل');
+  const [compareStageFilter, setCompareStageFilter] = useState<string>('الكل');
+
+  useEffect(() => {
+    if (initialSemester) {
+      setSelectedSemester(initialSemester);
+    }
+  }, [initialSemester]);
 
   // 1. خيارات المسار العام (مشتركة مع إمكانية إدارة للأدمن)
   const [trackOptions, setTrackOptions] = useState<string[]>(() => 
@@ -277,14 +297,29 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     }
   };
 
-  // حالات السجلات والبحث والتعديل والحذف
-  const [allRecords, setAllRecords] = useState<LoadedClassStats[]>([]);
+  // حالات السجلات والبحث والتعديل والحذف (يتم حفظ سجلات الفصلين للعام والمجمع معاً ثم التصفية حسب الفصل المختار)
+  const [allYearRecords, setAllYearRecords] = useState<LoadedClassStats[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState<LoadedClassStats | null>(null);
   const [recordToDelete, setRecordToDelete] = useState<LoadedClassStats | null>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const formTopRef = useRef<HTMLDivElement>(null);
+
+  const semester1Records = useMemo(
+    () => allYearRecords.filter(r => matchesSemester(r.semester, 'الفصل الدراسي الأول')),
+    [allYearRecords]
+  );
+
+  const semester2Records = useMemo(
+    () => allYearRecords.filter(r => matchesSemester(r.semester, 'الفصل الدراسي الثاني')),
+    [allYearRecords]
+  );
+
+  const allRecords = useMemo(
+    () => allYearRecords.filter(r => matchesSemester(r.semester, selectedSemester)),
+    [allYearRecords, selectedSemester]
+  );
 
   const [isSaving, setIsSaving] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -350,7 +385,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     }
   };
 
-  // جلب السجلات المخزنة من فايربيس والتخزين المحلي للعام الدراسي المحدد فقط
+  // جلب السجلات المخزنة من فايربيس والتخزين المحلي للعام الدراسي المحدد فقط (مع حفظ الفصلين معاً)
   const fetchAllRecords = async () => {
     try {
       const localList = readYearLocalRecords();
@@ -361,30 +396,30 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
         
         localList.forEach(r => {
           if (r && matchesAcademicYear(r.academicYear, academicYear)) {
-            const key = r.id || `${r.section}_${r.stage}_${r.grade}_${r.secondaryTrack || ''}`;
-            map.set(key, r);
+            const cpx = (r.complexName || 'دار القلم').trim();
+            const sem = (r.semester || DEFAULT_SEMESTER).trim();
+            const key = r.id || `${cpx}_${sem}_${r.track || ''}_${r.section}_${r.stage}_${r.grade}_${r.secondaryTrack || ''}`;
+            map.set(key, { ...r, semester: sem });
           }
         });
 
         fsRecords.forEach(r => {
           if (r && matchesAcademicYear(r.academicYear, academicYear)) {
-            const key = r.id || `${r.section}_${r.stage}_${r.grade}_${r.secondaryTrack || ''}`;
-            map.set(key, { ...r, source: 'firestore' });
+            const cpx = (r.complexName || 'دار القلم').trim();
+            const sem = (r.semester || DEFAULT_SEMESTER).trim();
+            const key = r.id || `${cpx}_${sem}_${r.track || ''}_${r.section}_${r.stage}_${r.grade}_${r.secondaryTrack || ''}`;
+            map.set(key, { ...r, semester: sem, source: 'firestore' });
           }
         });
 
         const merged = Array.from(map.values());
-        const filtered = (complexName === 'كل المجمعات')
-          ? merged
-          : merged.filter(r => r.complexName === complexName || (!r.complexName && complexName === 'دار القلم'));
-        setAllRecords(filtered);
+        const filtered = merged.filter(r => matchesComplex(r.complexName, complexName));
+        setAllYearRecords(filtered);
         safeSetStorage(yearStorageKey, JSON.stringify(merged));
       } catch (err) {
         console.warn('Firestore fallback to local storage for class stats:', err);
-        const filteredLocal = (complexName === 'كل المجمعات')
-          ? localList
-          : localList.filter(r => r.complexName === complexName || (!r.complexName && complexName === 'دار القلم'));
-        setAllRecords(filteredLocal);
+        const filteredLocal = localList.filter(r => matchesComplex(r.complexName, complexName));
+        setAllYearRecords(filteredLocal);
       }
     } catch (e) {
       console.error('Error fetching registered class stats:', e);
@@ -395,7 +430,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     fetchAllRecords();
   }, [academicYear, complexName]);
 
-  // نتائج البحث مع معالجة كافة الفروق الإملائية
+  // نتائج البحث مع معالجة كافة الفروق الإملائية (للفصل الدراسي المحدد)
   const searchResults = useMemo(() => {
     const q = searchQuery.trim();
     if (!q) return [];
@@ -408,8 +443,8 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     ).slice(0, 15);
   }, [searchQuery, allRecords]);
 
-  // إحصائيات عامة مباشرة للسجلات المسجلة
-  const overallStats = useMemo(() => {
+  // دالة مساعدة لحساب الإجماليات لأي قائمة سجلات
+  const computeStatsSummary = (records: LoadedClassStats[]) => {
     let totalClasses = 0;
     let totalStudents = 0;
     let totalSaudi = 0;
@@ -417,7 +452,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     let totalBoys = 0;
     let totalGirls = 0;
 
-    allRecords.forEach(r => {
+    records.forEach(r => {
       totalClasses += Number(r.classCount) || 0;
       totalStudents += Number(r.totalStudents) || 0;
       
@@ -444,7 +479,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     });
 
     return {
-      recordsCount: allRecords.length,
+      recordsCount: records.length,
       totalClasses,
       totalStudents,
       totalSaudi,
@@ -452,7 +487,130 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
       totalBoys,
       totalGirls
     };
-  }, [allRecords]);
+  };
+
+  // إحصائيات عامة مباشرة للسجلات المسجلة في الفصل المختار
+  const overallStats = useMemo(() => computeStatsSummary(allRecords), [allRecords]);
+  const sem1Summary = useMemo(() => computeStatsSummary(semester1Records), [semester1Records]);
+  const sem2Summary = useMemo(() => computeStatsSummary(semester2Records), [semester2Records]);
+
+  // جدول المقارنة التفصيلي بين الفصل الدراسي الأول والفصل الدراسي الثاني
+  const comparisonRows = useMemo(() => {
+    type CompareRow = {
+      key: string;
+      track: string;
+      section: string;
+      stage: string;
+      grade: string;
+      secondaryTrack: string;
+      sem1Classes: number;
+      sem1Students: number;
+      sem1Saudi: number;
+      sem1NonSaudi: number;
+      sem2Classes: number;
+      sem2Students: number;
+      sem2Saudi: number;
+      sem2NonSaudi: number;
+    };
+
+    const map = new Map<string, CompareRow>();
+    const makeCompareKey = (r: LoadedClassStats) =>
+      `${(r.track || '').trim()}|${(r.section || '').trim()}|${(r.stage || '').trim()}|${(r.grade || '').trim()}|${(r.secondaryTrack || '').trim()}`;
+
+    const ensureRow = (r: LoadedClassStats): CompareRow => {
+      const key = makeCompareKey(r);
+      let row = map.get(key);
+      if (!row) {
+        row = {
+          key,
+          track: (r.track || '').trim(),
+          section: (r.section || '').trim(),
+          stage: (r.stage || '').trim(),
+          grade: (r.grade || '').trim(),
+          secondaryTrack: (r.secondaryTrack || '').trim(),
+          sem1Classes: 0,
+          sem1Students: 0,
+          sem1Saudi: 0,
+          sem1NonSaudi: 0,
+          sem2Classes: 0,
+          sem2Students: 0,
+          sem2Saudi: 0,
+          sem2NonSaudi: 0
+        };
+        map.set(key, row);
+      }
+      return row;
+    };
+
+    semester1Records.forEach(r => {
+      const row = ensureRow(r);
+      row.sem1Classes += Number(r.classCount) || 0;
+      row.sem1Students += Number(r.totalStudents) || 0;
+      row.sem1Saudi += Number(r.saudiCount) || 0;
+      row.sem1NonSaudi += Number(r.nonSaudiCount) || 0;
+    });
+
+    semester2Records.forEach(r => {
+      const row = ensureRow(r);
+      row.sem2Classes += Number(r.classCount) || 0;
+      row.sem2Students += Number(r.totalStudents) || 0;
+      row.sem2Saudi += Number(r.saudiCount) || 0;
+      row.sem2NonSaudi += Number(r.nonSaudiCount) || 0;
+    });
+
+    return Array.from(map.values()).map(row => {
+      const classesDiff = row.sem2Classes - row.sem1Classes;
+      const studentsDiff = row.sem2Students - row.sem1Students;
+      const studentsPct =
+        row.sem1Students > 0
+          ? (studentsDiff / row.sem1Students) * 100
+          : row.sem2Students > 0
+          ? 100
+          : 0;
+      return { ...row, classesDiff, studentsDiff, studentsPct };
+    });
+  }, [semester1Records, semester2Records]);
+
+  const compareAvailableStages = useMemo(() => {
+    const stages = new Set<string>();
+    comparisonRows.forEach(r => {
+      if (r.stage) stages.add(r.stage);
+    });
+    return Array.from(stages);
+  }, [comparisonRows]);
+
+  const filteredComparisonRows = useMemo(() => {
+    return comparisonRows.filter(r => {
+      if (compareSectionFilter !== 'الكل' && r.section !== compareSectionFilter) return false;
+      if (compareStageFilter !== 'الكل' && r.stage !== compareStageFilter) return false;
+      return true;
+    });
+  }, [comparisonRows, compareSectionFilter, compareStageFilter]);
+
+  const filteredCompareTotals = useMemo(() => {
+    return filteredComparisonRows.reduce(
+      (acc, r) => ({
+        sem1Classes: acc.sem1Classes + r.sem1Classes,
+        sem2Classes: acc.sem2Classes + r.sem2Classes,
+        sem1Students: acc.sem1Students + r.sem1Students,
+        sem2Students: acc.sem2Students + r.sem2Students,
+        sem1Saudi: acc.sem1Saudi + r.sem1Saudi,
+        sem2Saudi: acc.sem2Saudi + r.sem2Saudi,
+        sem1NonSaudi: acc.sem1NonSaudi + r.sem1NonSaudi,
+        sem2NonSaudi: acc.sem2NonSaudi + r.sem2NonSaudi
+      }),
+      {
+        sem1Classes: 0,
+        sem2Classes: 0,
+        sem1Students: 0,
+        sem2Students: 0,
+        sem1Saudi: 0,
+        sem2Saudi: 0,
+        sem1NonSaudi: 0,
+        sem2NonSaudi: 0
+      }
+    );
+  }, [filteredComparisonRows]);
 
   // حساب إجمالي الطلاب الحالي في النموذج بشكل حي
   const currentCalculatedTotals = useMemo(() => {
@@ -566,6 +724,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     const newRecord: ClassStatsRecord = {
       complexName,
       academicYear,
+      semester: selectedSemester,
       track: track.trim(),
       section: section.trim(),
       stage: stage.trim(),
@@ -600,8 +759,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
       source: 'firestore'
     };
 
-    const updatedList = [fullSaved, ...allRecords];
-    setAllRecords(updatedList);
+    setAllYearRecords(prev => [fullSaved, ...prev]);
     const yearCached = readYearLocalRecords();
     const updatedYearCache = [fullSaved, ...yearCached.filter(r => r.id !== fullSaved.id)];
     safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
@@ -615,7 +773,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     setKgGirlsNonSaudi('');
 
     setIsSaving(false);
-    setSuccessMessage(`تم حفظ إحصاء (${fullSaved.grade} - ${fullSaved.stage}) بنجاح! الإجمالي: ${fullSaved.totalStudents} طالباً.`);
+    setSuccessMessage(`تم حفظ إحصاء (${fullSaved.grade} - ${fullSaved.stage}) في ${selectedSemester} بنجاح! الإجمالي: ${fullSaved.totalStudents} طالباً.`);
     setTimeout(() => setSuccessMessage(null), 4000);
   };
 
@@ -647,6 +805,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
     const updatedData: ClassStatsRecord = {
       complexName: selectedRecord.complexName || complexName,
       academicYear: selectedRecord.academicYear || academicYear,
+      semester: selectedRecord.semester || selectedSemester,
       track: track.trim(),
       section: section.trim(),
       stage: stage.trim(),
@@ -684,11 +843,9 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
       source: 'firestore'
     };
 
-    const updatedList = allRecords.map(r => 
-      r.id === selectedRecord.id ? updatedLoadedRecord : r
+    setAllYearRecords(prev =>
+      prev.map(r => (r.id === selectedRecord.id ? updatedLoadedRecord : r))
     );
-
-    setAllRecords(updatedList);
     const yearCached = readYearLocalRecords();
     const updatedYearCache = yearCached.some(r => r.id === selectedRecord.id)
       ? yearCached.map(r => r.id === selectedRecord.id ? updatedLoadedRecord : r)
@@ -716,8 +873,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
       console.warn('Error deleting class stats from firestore, removing locally:', err);
     }
 
-    const updatedList = allRecords.filter(r => r.id !== recordToDelete.id);
-    setAllRecords(updatedList);
+    setAllYearRecords(prev => prev.filter(r => r.id !== recordToDelete.id));
     const yearCached = readYearLocalRecords();
     const updatedYearCache = yearCached.filter(r => r.id !== recordToDelete.id);
     safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
@@ -799,7 +955,11 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
                 <span>•</span>
                 <span>العام الدراسي: {academicYear}</span>
                 <span>•</span>
-                <span className="text-emerald-700 font-extrabold">{overallStats.recordsCount} صفوف مسجلة ({overallStats.totalStudents} طالباً)</span>
+                <span className="text-emerald-700 font-extrabold">
+                  {activeTab === 'compare'
+                    ? `ف1: ${sem1Summary.totalStudents} طالب | ف2: ${sem2Summary.totalStudents} طالب`
+                    : `${selectedSemester}: ${overallStats.recordsCount} صفوف مسجلة (${overallStats.totalStudents} طالباً)`}
+                </span>
               </div>
             </div>
           </div>
@@ -816,12 +976,429 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
           </div>
         </div>
 
+        {/* شريط التبديل بين الفصل الدراسي الأول والفصل الدراسي الثاني ومقارنة الأعداد */}
+        <div className="bg-slate-50/90 border-b border-slate-200 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSemester('الفصل الدراسي الأول');
+                setActiveTab('entry');
+                setSelectedRecord(null);
+                setSearchQuery('');
+                setIsSearchOpen(false);
+              }}
+              className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-black transition-all cursor-pointer border ${
+                activeTab === 'entry' && selectedSemester === 'الفصل الدراسي الأول'
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm shadow-emerald-600/20'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40'
+              }`}
+            >
+              <CalendarDays size={15} />
+              <span>الفصل الدراسي الأول</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono ${
+                  activeTab === 'entry' && selectedSemester === 'الفصل الدراسي الأول'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {sem1Summary.totalStudents}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSemester('الفصل الدراسي الثاني');
+                setActiveTab('entry');
+                setSelectedRecord(null);
+                setSearchQuery('');
+                setIsSearchOpen(false);
+              }}
+              className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-black transition-all cursor-pointer border ${
+                activeTab === 'entry' && selectedSemester === 'الفصل الدراسي الثاني'
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm shadow-blue-600/20'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/40'
+              }`}
+            >
+              <CalendarDays size={15} />
+              <span>الفصل الدراسي الثاني</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono ${
+                  activeTab === 'entry' && selectedSemester === 'الفصل الدراسي الثاني'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {sem2Summary.totalStudents}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('compare');
+                setIsSearchOpen(false);
+              }}
+              className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-black transition-all cursor-pointer border ${
+                activeTab === 'compare'
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm shadow-indigo-600/20'
+                  : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
+              }`}
+            >
+              <ArrowLeftRight size={15} />
+              <span>مقارنة الفصلين</span>
+            </button>
+          </div>
+
+          <div className="text-[11px] font-bold text-slate-500 hidden md:block">
+            مدخلات إحصاء الطلاب منفصلة بين الفصل الأول والثاني لإجراء المقارنة بدقة
+          </div>
+        </div>
+
         {/* 2. محتوى النافذة المنبثقة القابل للتمرير */}
         <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-2.5 space-y-3 overscroll-contain custom-scrollbar">
 
-          {/* شريط البحث المباشر للوصول السريع والتعديل والحذف */}
-          <div className="space-y-2">
-            <div ref={searchContainerRef} className="relative">
+          {activeTab === 'compare' ? (
+            <div className="space-y-4">
+              {/* بطاقات ملخص المقارنة بين الفصلين */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  {
+                    label: 'إجمالي الطلاب',
+                    sem1: sem1Summary.totalStudents,
+                    sem2: sem2Summary.totalStudents,
+                    unit: 'طالب',
+                    accent: 'emerald'
+                  },
+                  {
+                    label: 'إجمالي الفصول',
+                    sem1: sem1Summary.totalClasses,
+                    sem2: sem2Summary.totalClasses,
+                    unit: 'فصل',
+                    accent: 'blue'
+                  },
+                  {
+                    label: 'الطلاب السعوديون',
+                    sem1: sem1Summary.totalSaudi,
+                    sem2: sem2Summary.totalSaudi,
+                    unit: 'طالب',
+                    accent: 'teal'
+                  },
+                  {
+                    label: 'الطلاب غير السعوديين',
+                    sem1: sem1Summary.totalNonSaudi,
+                    sem2: sem2Summary.totalNonSaudi,
+                    unit: 'طالب',
+                    accent: 'amber'
+                  }
+                ].map((metric, idx) => {
+                  const diff = metric.sem2 - metric.sem1;
+                  const pct =
+                    metric.sem1 > 0
+                      ? ((diff / metric.sem1) * 100).toFixed(1)
+                      : metric.sem2 > 0
+                      ? '100.0'
+                      : '0.0';
+                  const isUp = diff > 0;
+                  const isDown = diff < 0;
+                  return (
+                    <div
+                      key={idx}
+                      className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-slate-700">{metric.label}</span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-black font-mono ${
+                            isUp
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : isDown
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          {isUp ? <TrendingUp size={12} /> : isDown ? <TrendingDown size={12} /> : <Minus size={12} />}
+                          <span>
+                            {diff > 0 ? `+${diff}` : diff} ({pct}%)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+                        <div className="bg-emerald-50/50 rounded-xl p-2 text-center border border-emerald-100">
+                          <span className="block text-[10px] font-bold text-emerald-700">الفصل الأول</span>
+                          <span className="text-base font-black text-slate-900 font-mono">
+                            {metric.sem1}
+                          </span>
+                          <span className="text-[10px] text-slate-500 mr-1">{metric.unit}</span>
+                        </div>
+                        <div className="bg-blue-50/50 rounded-xl p-2 text-center border border-blue-100">
+                          <span className="block text-[10px] font-bold text-blue-700">الفصل الثاني</span>
+                          <span className="text-base font-black text-slate-900 font-mono">
+                            {metric.sem2}
+                          </span>
+                          <span className="text-[10px] text-slate-500 mr-1">{metric.unit}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* شريط الفلاتر وجدول المقارنة التفصيلي */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="p-3 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <ArrowLeftRight size={16} className="text-indigo-600" />
+                    <h3 className="text-xs sm:text-sm font-black text-slate-800">
+                      مقارنة تفصيلية للأعداد بين الفصل الأول والفصل الثاني ({filteredComparisonRows.length} صف)
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-xl border border-slate-200">
+                      <span className="text-[11px] font-bold text-slate-500">القسم:</span>
+                      <select
+                        value={compareSectionFilter}
+                        onChange={(e) => setCompareSectionFilter(e.target.value)}
+                        className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+                      >
+                        <option value="الكل">الكل</option>
+                        <option value="بنين">بنين</option>
+                        <option value="بنات">بنات</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-xl border border-slate-200">
+                      <span className="text-[11px] font-bold text-slate-500">المرحلة:</span>
+                      <select
+                        value={compareStageFilter}
+                        onChange={(e) => setCompareStageFilter(e.target.value)}
+                        className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+                      >
+                        <option value="الكل">الكل</option>
+                        {compareAvailableStages.map(stg => (
+                          <option key={stg} value={stg}>
+                            {stg}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {filteredComparisonRows.length === 0 ? (
+                  <div className="p-8 text-center text-slate-500 space-y-3">
+                    <ArrowLeftRight size={36} className="mx-auto opacity-30 text-indigo-600" />
+                    <p className="text-sm font-black text-slate-700">
+                      لا توجد بيانات للمقارنة حالياً
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      قم بإدخال أعداد الطلاب في الفصل الدراسي الأول والفصل الدراسي الثاني لعرض الفروقات ونسب التغير تلقائياً.
+                    </p>
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedSemester('الفصل الدراسي الأول');
+                          setActiveTab('entry');
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        إدخال الفصل الأول
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedSemester('الفصل الدراسي الثاني');
+                          setActiveTab('entry');
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        إدخال الفصل الثاني
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-right border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                          <th className="p-2.5">المسار</th>
+                          <th className="p-2.5">القسم</th>
+                          <th className="p-2.5">المرحلة</th>
+                          <th className="p-2.5">الصف</th>
+                          <th className="p-2.5 text-center bg-emerald-50/40 text-emerald-800">فصول ف1</th>
+                          <th className="p-2.5 text-center bg-blue-50/40 text-blue-800">فصول ف2</th>
+                          <th className="p-2.5 text-center">فرق الفصول</th>
+                          <th className="p-2.5 text-center bg-emerald-50/70 text-emerald-900">طلاب ف1</th>
+                          <th className="p-2.5 text-center bg-blue-50/70 text-blue-900">طلاب ف2</th>
+                          <th className="p-2.5 text-center bg-indigo-50/60 text-indigo-900">الفرق (ف2 - ف1)</th>
+                          <th className="p-2.5 text-center bg-indigo-50/60 text-indigo-900">نسبة التغير</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredComparisonRows.map(row => (
+                          <tr key={row.key} className="hover:bg-slate-50/80 transition-colors font-bold">
+                            <td className="p-2.5 text-slate-700">{row.track}</td>
+                            <td className="p-2.5">
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[11px] ${
+                                  row.section === 'بنين'
+                                    ? 'bg-blue-100 text-blue-800'
+                                    : 'bg-pink-100 text-pink-800'
+                                }`}
+                              >
+                                {row.section}
+                              </span>
+                            </td>
+                            <td className="p-2.5 text-slate-800">{row.stage}</td>
+                            <td className="p-2.5 font-black text-slate-900">
+                              <span>{row.grade}</span>
+                              {row.secondaryTrack && (
+                                <span className="mr-1.5 text-[10px] bg-sky-50 text-sky-800 px-1.5 py-0.5 rounded border border-sky-200">
+                                  {row.secondaryTrack}
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-2.5 text-center font-mono bg-emerald-50/20 text-slate-700">
+                              {row.sem1Classes}
+                            </td>
+                            <td className="p-2.5 text-center font-mono bg-blue-50/20 text-slate-700">
+                              {row.sem2Classes}
+                            </td>
+                            <td className="p-2.5 text-center font-mono">
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md text-[11px] ${
+                                  row.classesDiff > 0
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : row.classesDiff < 0
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {row.classesDiff > 0 ? `+${row.classesDiff}` : row.classesDiff}
+                              </span>
+                            </td>
+                            <td className="p-2.5 text-center font-mono font-black text-emerald-900 bg-emerald-50/40">
+                              {row.sem1Students}
+                            </td>
+                            <td className="p-2.5 text-center font-mono font-black text-blue-900 bg-blue-50/40">
+                              {row.sem2Students}
+                            </td>
+                            <td className="p-2.5 text-center font-mono font-black bg-indigo-50/30">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] ${
+                                  row.studentsDiff > 0
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : row.studentsDiff < 0
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {row.studentsDiff > 0 ? `+${row.studentsDiff}` : row.studentsDiff}
+                              </span>
+                            </td>
+                            <td className="p-2.5 text-center font-mono bg-indigo-50/30">
+                              <span
+                                className={`text-[11px] font-black ${
+                                  row.studentsDiff > 0
+                                    ? 'text-emerald-700'
+                                    : row.studentsDiff < 0
+                                    ? 'text-rose-700'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {row.studentsDiff > 0 ? '+' : ''}
+                                {row.studentsPct.toFixed(1)}%
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        {(() => {
+                          const totalClassesDiff =
+                            filteredCompareTotals.sem2Classes - filteredCompareTotals.sem1Classes;
+                          const totalStudentsDiff =
+                            filteredCompareTotals.sem2Students - filteredCompareTotals.sem1Students;
+                          const totalPct =
+                            filteredCompareTotals.sem1Students > 0
+                              ? (totalStudentsDiff / filteredCompareTotals.sem1Students) * 100
+                              : filteredCompareTotals.sem2Students > 0
+                              ? 100
+                              : 0;
+                          return (
+                            <tr className="bg-slate-100 border-t-2 border-slate-300 font-black text-slate-900">
+                              <td colSpan={4} className="p-3 text-sm">
+                                الإجمالي العام للمقارنة
+                              </td>
+                              <td className="p-3 text-center font-mono">
+                                {filteredCompareTotals.sem1Classes}
+                              </td>
+                              <td className="p-3 text-center font-mono">
+                                {filteredCompareTotals.sem2Classes}
+                              </td>
+                              <td className="p-3 text-center font-mono">
+                                <span
+                                  className={
+                                    totalClassesDiff > 0
+                                      ? 'text-emerald-700'
+                                      : totalClassesDiff < 0
+                                      ? 'text-rose-700'
+                                      : 'text-slate-600'
+                                  }
+                                >
+                                  {totalClassesDiff > 0 ? `+${totalClassesDiff}` : totalClassesDiff}
+                                </span>
+                              </td>
+                              <td className="p-3 text-center font-mono text-emerald-900 bg-emerald-100/60">
+                                {filteredCompareTotals.sem1Students}
+                              </td>
+                              <td className="p-3 text-center font-mono text-blue-900 bg-blue-100/60">
+                                {filteredCompareTotals.sem2Students}
+                              </td>
+                              <td className="p-3 text-center font-mono bg-indigo-100/60">
+                                <span
+                                  className={
+                                    totalStudentsDiff > 0
+                                      ? 'text-emerald-800'
+                                      : totalStudentsDiff < 0
+                                      ? 'text-rose-800'
+                                      : 'text-slate-700'
+                                  }
+                                >
+                                  {totalStudentsDiff > 0 ? `+${totalStudentsDiff}` : totalStudentsDiff}
+                                </span>
+                              </td>
+                              <td className="p-3 text-center font-mono bg-indigo-100/60">
+                                <span
+                                  className={
+                                    totalStudentsDiff > 0
+                                      ? 'text-emerald-800'
+                                      : totalStudentsDiff < 0
+                                      ? 'text-rose-800'
+                                      : 'text-slate-700'
+                                  }
+                                >
+                                  {totalStudentsDiff > 0 ? '+' : ''}
+                                  {totalPct.toFixed(1)}%
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })()}
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            /* وضع إدخال وعرض بيانات الفصل الدراسي المحدد */
+            <div className="space-y-2">
+              <div ref={searchContainerRef} className="relative">
               <div className="relative flex items-center">
                 <input
                   type="text"
@@ -1366,7 +1943,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
                 <div className="flex items-center gap-2">
                   <School size={16} className="text-emerald-700" />
                   <h3 className="text-xs sm:text-sm font-black text-slate-800">
-                    سجل الفصول والصفوف المسجلة ({allRecords.length})
+                    سجل الفصول والصفوف المسجلة — {selectedSemester} ({allRecords.length})
                   </h3>
                   <span className="text-[11px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded-md border border-slate-200">
                     اضغط «تعديل» لأي صف لتحديث بياناته فوراً
@@ -1377,8 +1954,12 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
               {allRecords.length === 0 ? (
                 <div className="p-8 text-center text-slate-400 space-y-2">
                   <BarChart3 size={36} className="mx-auto opacity-30 text-emerald-600" />
-                  <p className="text-xs sm:text-sm font-bold">لا توجد بيانات صفوف مسجلة حتى الآن.</p>
-                  <p className="text-xs text-slate-400">استخدم النموذج أعلاه لإدخال إحصاء الصفوف وحفظها.</p>
+                  <p className="text-xs sm:text-sm font-bold">
+                    لا توجد بيانات صفوف مسجلة في {selectedSemester} حتى الآن.
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    استخدم النموذج أعلاه لإدخال إحصاء الصفوف الخاصة بـ {selectedSemester} وحفظها للمقارنة.
+                  </p>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -1470,6 +2051,7 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
             </div>
 
           </div>
+          )}
         </div>
 
         {/* 3. شريط الأزرار السفلي المثبت */}
@@ -1478,6 +2060,10 @@ export const ClassStatsFormScreen: React.FC<ClassStatsFormScreenProps> = ({
             <span>المجمع: <strong className="text-slate-800">{complexName}</strong></span>
             <span>•</span>
             <span>العام الدراسي: <strong className="text-slate-800">{academicYear}</strong></span>
+            <span>•</span>
+            <span>
+              الفصل: <strong className="text-emerald-700">{activeTab === 'compare' ? 'مقارنة الفصلين' : selectedSemester}</strong>
+            </span>
           </div>
 
           <button

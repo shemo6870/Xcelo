@@ -1,14 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { UserSquare2, Briefcase, Eye, EyeOff, ArrowLeft } from 'lucide-react';
-import { loginUser, warmUpAuthConnection } from '../lib/api';
+import { UserSquare2, Briefcase, Eye, EyeOff, ArrowLeft, Building2, ShieldCheck, ChevronDown } from 'lucide-react';
+import { loginUser, warmUpAuthConnection, SYSTEM_ADMIN_LOGIN_OPTION, UserPermissions } from '../lib/api';
 import { AmbientBackdrop, smoothEase } from './MotionEffects';
 
+const DEFAULT_COMPLEXES_LIST = [
+  'دار القلم', 'رائدة السلام', 'رحاب المعرفة', 'أضواء الرياض النهضة',
+  'أضواء الرياض القادسية', 'المدينة الأكاديمية', 'أسراري', 'السفراء',
+  'دار البرائة', 'أجيال ينبع', 'نبع المعرفة', 'منارات ينبع',
+  'دار الثقافة', 'نبع المواهب', 'العزيزية بالخبر'
+];
+
 interface LoginScreenProps {
-  onLoginSuccess: (userData: { username: string; role: string; complex?: string }) => void;
+  onLoginSuccess: (userData: { username: string; role: string; complex?: string; permissions?: UserPermissions }) => void;
+  complexesList?: string[];
+  complexLogos?: Record<string, string>;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSuccess }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({
+  onLoginSuccess,
+  complexesList = DEFAULT_COMPLEXES_LIST,
+  complexLogos = {},
+}) => {
+  const [selectedComplex, setSelectedComplex] = useState('');
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -20,18 +34,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
     warmUpAuthConnection();
   }, []);
 
+  const currentLogo =
+    selectedComplex && selectedComplex !== SYSTEM_ADMIN_LOGIN_OPTION && complexLogos[selectedComplex]
+      ? complexLogos[selectedComplex]
+      : '/1000099843-removebg-preview.png';
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoggingIn) return;
+    if (!selectedComplex) {
+      setLoginError('يرجى اختيار اسم المجمع أو مسؤول النظام أولاً');
+      return;
+    }
     setIsLoggingIn(true);
     setLoginError('');
     try {
-      const data = await loginUser(loginUsername, loginPassword);
+      const data = await loginUser(loginUsername, loginPassword, selectedComplex);
       if (data.success) {
         onLoginSuccess({
           username: data.username,
           role: data.role,
           complex: data.complex,
+          permissions: data.permissions,
         });
       } else {
         setLoginError(data.error || 'خطأ في تسجيل الدخول');
@@ -42,6 +66,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
       setIsLoggingIn(false);
     }
   };
+
+  const isAdminSelected = selectedComplex === SYSTEM_ADMIN_LOGIN_OPTION;
 
   return (
     <div
@@ -70,12 +96,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
         />
 
         <motion.img
+          key={currentLogo}
           initial={{ opacity: 0, scale: 0.9, y: -8 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={{ delay: 0.05, type: 'spring', stiffness: 280, damping: 22 }}
-          src="/1000099843-removebg-preview.png"
-          alt="التنمية المتكاملة"
-          className="h-32 object-contain mb-6 drop-shadow-md logo-float relative z-10"
+          src={currentLogo}
+          alt={selectedComplex || 'التنمية المتكاملة'}
+          className="h-32 object-contain mb-5 drop-shadow-md logo-float relative z-10"
         />
         <motion.h1
           initial={{ opacity: 0, y: 6 }}
@@ -94,7 +121,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
               animate={{ opacity: 1, y: 0, scale: 1, x: [0, -6, 6, -4, 4, 0] }}
               exit={{ opacity: 0, y: -6, scale: 0.96 }}
               transition={{ duration: 0.32 }}
-              className="bg-red-50/95 text-red-600 p-4 rounded-xl w-full mb-6 text-sm border border-red-200/80 font-bold text-center shadow-sm relative z-10"
+              className="bg-red-50/95 text-red-600 p-4 rounded-xl w-full mb-5 text-sm border border-red-200/80 font-bold text-center shadow-sm relative z-10"
             >
               {loginError}
             </motion.div>
@@ -102,10 +129,60 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
         </AnimatePresence>
 
         <form onSubmit={handleLogin} className="w-full flex flex-col gap-5 relative z-10">
+          {/* اختيار اسم المجمع أو مسؤول النظام قبل اسم المستخدم وكلمة المرور */}
           <motion.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.12, duration: 0.28, ease: smoothEase }}
+            transition={{ delay: 0.1, duration: 0.28, ease: smoothEase }}
+          >
+            <div className="flex items-center justify-between mb-2">
+              <label className="block text-sm font-bold text-slate-700">اسم المجمع</label>
+              {isAdminSelected && (
+                <span className="text-xs font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
+                  الأدمن
+                </span>
+              )}
+            </div>
+            <div className="relative group">
+              <select
+                value={selectedComplex}
+                onChange={(e) => {
+                  setSelectedComplex(e.target.value);
+                  setLoginError('');
+                }}
+                required
+                className="w-full appearance-none pl-10 pr-12 py-3.5 rounded-xl border border-slate-200/90 focus:outline-none focus:ring-4 focus:ring-blue-500/15 focus:border-blue-500 bg-slate-50/85 focus:bg-white transition-colors duration-150 text-slate-800 font-bold shadow-xs cursor-pointer"
+              >
+                <option value="">-- اختر اسم المجمع --</option>
+                <option value={SYSTEM_ADMIN_LOGIN_OPTION}>{SYSTEM_ADMIN_LOGIN_OPTION}</option>
+                {complexesList.map((complex) => (
+                  <option key={complex} value={complex}>
+                    {complex}
+                  </option>
+                ))}
+              </select>
+              {isAdminSelected ? (
+                <ShieldCheck
+                  className="absolute right-4 top-1/2 -translate-y-1/2 text-indigo-600 transition-colors pointer-events-none"
+                  size={20}
+                />
+              ) : (
+                <Building2
+                  className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-600 transition-colors pointer-events-none"
+                  size={20}
+                />
+              )}
+              <ChevronDown
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-600 transition-colors pointer-events-none"
+                size={18}
+              />
+            </div>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.14, duration: 0.28, ease: smoothEase }}
           >
             <label className="block text-sm font-bold text-slate-700 mb-2">اسم المستخدم</label>
             <div className="relative group">
@@ -128,7 +205,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
           <motion.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.16, duration: 0.28, ease: smoothEase }}
+            transition={{ delay: 0.18, duration: 0.28, ease: smoothEase }}
           >
             <label className="block text-sm font-bold text-slate-700 mb-2">كلمة المرور</label>
             <div className="relative group">
@@ -158,7 +235,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
           <motion.button
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.2, duration: 0.28, ease: smoothEase }}
+            transition={{ delay: 0.22, duration: 0.28, ease: smoothEase }}
             whileHover={{ y: -2, scale: 1.015 }}
             whileTap={{ scale: 0.98 }}
             type="submit"

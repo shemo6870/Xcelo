@@ -13,6 +13,7 @@ import {
   deleteAdminFromFirestore,
   updateAdminInFirestore,
   matchesAcademicYear,
+  matchesComplex,
   getYearScopedStorageKey
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
@@ -405,29 +406,27 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
         
         localList.forEach(a => {
           if (a && matchesAcademicYear(a.academicYear, academicYear)) {
-            const key = a.id || (a.jobNum ? a.jobNum : `${a.name}_${a.nationalId || ''}`);
+            const cpx = (a.complexName || 'دار القلم').trim();
+            const key = a.id || `${cpx}::${a.jobNum ? a.jobNum : `${a.name}_${a.nationalId || ''}`}`;
             map.set(key, a);
           }
         });
 
         fsAdmins.forEach(a => {
           if (a && matchesAcademicYear(a.academicYear, academicYear)) {
-            const key = a.id || (a.jobNum ? a.jobNum : `${a.name}_${a.nationalId || ''}`);
+            const cpx = (a.complexName || 'دار القلم').trim();
+            const key = a.id || `${cpx}::${a.jobNum ? a.jobNum : `${a.name}_${a.nationalId || ''}`}`;
             map.set(key, { ...a, source: 'firestore' });
           }
         });
 
         const merged = Array.from(map.values());
-        const filtered = (complexName === 'كل المجمعات')
-          ? merged
-          : merged.filter(a => a.complexName === complexName || (!a.complexName && complexName === 'دار القلم'));
+        const filtered = merged.filter(a => matchesComplex(a.complexName, complexName));
         setAllAdmins(filtered);
         safeSetStorage(yearStorageKey, JSON.stringify(merged));
       } catch (err) {
         console.warn('Firestore fallback to local storage for admins:', err);
-        const filteredLocal = (complexName === 'كل المجمعات')
-          ? localList
-          : localList.filter(a => a.complexName === complexName || (!a.complexName && complexName === 'دار القلم'));
+        const filteredLocal = localList.filter(a => matchesComplex(a.complexName, complexName));
         setAllAdmins(filteredLocal);
       }
     } catch (e) {
@@ -579,10 +578,14 @@ export const AdminFormScreen: React.FC<AdminFormScreenProps> = ({
       source: 'firestore' 
     };
 
-    const updatedList = [newAdmin, ...allAdmins.filter(a => a.id !== newAdmin.id && (a.jobNum ? a.jobNum !== newAdmin.jobNum : a.name !== newAdmin.name))];
+    const isSameAdminInComplex = (a: LoadedAdmin) =>
+      a.id === newAdmin.id ||
+      (matchesComplex(a.complexName, complexName) &&
+        (a.jobNum && newAdmin.jobNum ? a.jobNum === newAdmin.jobNum : a.name === newAdmin.name));
+    const updatedList = [newAdmin, ...allAdmins.filter(a => !isSameAdminInComplex(a))];
     setAllAdmins(updatedList);
     const yearCached = readYearLocalAdmins();
-    const updatedYearCache = [newAdmin, ...yearCached.filter(a => a.id !== newAdmin.id && (a.jobNum ? a.jobNum !== newAdmin.jobNum : a.name !== newAdmin.name))];
+    const updatedYearCache = [newAdmin, ...yearCached.filter(a => !isSameAdminInComplex(a))];
     safeSetStorage(yearStorageKey, JSON.stringify(updatedYearCache));
 
     // عند الحفظ: تفريغ النموذج ويبقى زر الحفظ فقط دون ظهور تعديل أو حذف

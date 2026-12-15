@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Wallet,
@@ -14,7 +14,10 @@ import {
   Edit2,
   Eye,
   EyeOff,
-  RotateCcw
+  RotateCcw,
+  Paperclip,
+  Image as ImageIcon,
+  Download
 } from 'lucide-react';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { ManagedSelectField } from './ManagedSelectField';
@@ -40,11 +43,19 @@ interface FinancialCustodyScreenProps {
   isAdmin?: boolean;
 }
 
+export interface CustodyAttachment {
+  name: string;
+  type: string;
+  dataUrl: string;
+  size?: number;
+}
+
 export interface AdditionalReceiptEntry {
   id: string;
   amountWhole: string;
   amountFraction: string;
   date: string;
+  attachment?: CustodyAttachment | null;
 }
 
 export interface SettlementEntry {
@@ -52,6 +63,7 @@ export interface SettlementEntry {
   amountWhole: string;
   amountFraction: string;
   date: string;
+  attachment?: CustodyAttachment | null;
   receiptsAfter?: AdditionalReceiptEntry[];
 }
 
@@ -65,6 +77,7 @@ export interface FinancialCustodyRecord {
   receivedWhole: string;
   receivedFraction: string;
   receivedDate: string;
+  receivedAttachment?: CustodyAttachment | null;
   settlements: SettlementEntry[];
   receivedAmount: number;
   additionalReceivedAmount?: number;
@@ -191,11 +204,254 @@ const SimpleSplitAmountBox: React.FC<{
   );
 };
 
+const getCanonicalAdminSection = (
+  sec?: string,
+  stg?: string,
+  jobTitle?: string
+): string => {
+  const classify = (raw: string): string => {
+    const norm = normalizeArabic(raw || '');
+    if (!norm) return '';
+    if (norm.includes('اداره') && norm.includes('مجمع')) return 'اداره مجمع';
+    if (norm.includes('مدير') && norm.includes('مجمع')) return 'اداره مجمع';
+    if (norm.includes('خدمات') || norm.includes('مساند')) return 'خدمات مسانده';
+    if (norm.includes('قبول') || norm.includes('تسجيل')) return 'قبول وتسجيل';
+    if (norm.includes('بنات')) return 'بنات';
+    if (norm.includes('بنين')) return 'بنين';
+    return norm;
+  };
+
+  const fromSec = classify(sec || '');
+  if (fromSec) return fromSec;
+
+  const fromStg = classify(stg || '');
+  if (fromStg) return fromStg;
+
+  const normJob = normalizeArabic(jobTitle || '');
+  if (normJob) {
+    if (normJob.includes('مجمع')) return 'اداره مجمع';
+    if (normJob.includes('مساند') || normJob.includes('خدمات')) return 'خدمات مسانده';
+    if (normJob.includes('قبول') || normJob.includes('تسجيل')) return 'قبول وتسجيل';
+    if (normJob.includes('بنات')) return 'بنات';
+    if (normJob.includes('بنين')) return 'بنين';
+  }
+  return '';
+};
+
+const MAX_PDF_BYTES = 3 * 1024 * 1024; // 3MB
+const MAX_IMAGE_RAW_BYTES = 10 * 1024 * 1024; // 10MB قبل الضغط
+
+const readCustodyAttachmentFile = (file: File): Promise<CustodyAttachment> => {
+  return new Promise((resolve, reject) => {
+    const isPdf =
+      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const isImage = file.type.startsWith('image/');
+
+    if (!isPdf && !isImage) {
+      reject(new Error('يرجى اختيار ملف PDF أو صورة فقط'));
+      return;
+    }
+
+    if (isPdf) {
+      if (file.size > MAX_PDF_BYTES) {
+        reject(new Error('حجم ملف PDF كبير جداً (الحد الأقصى 3 ميجابايت)'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        resolve({
+          name: file.name,
+          type: 'application/pdf',
+          dataUrl: String(reader.result || ''),
+          size: file.size
+        });
+      };
+      reader.onerror = () => reject(new Error('تعذر قراءة الملف المختار'));
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    // معالجة الصورة وضغطها لتوفير مساحة التخزين
+    if (file.size > MAX_IMAGE_RAW_BYTES) {
+      reject(new Error('حجم الصورة كبير جداً (الحد الأقصى 10 ميجابايت)'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawDataUrl = String(reader.result || '');
+      if (file.size <= 250 * 1024) {
+        resolve({
+          name: file.name,
+          type: file.type || 'image/jpeg',
+          dataUrl: rawDataUrl,
+          size: file.size
+        });
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 1400;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve({
+              name: file.name,
+              type: file.type || 'image/jpeg',
+              dataUrl: rawDataUrl,
+              size: file.size
+            });
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.8);
+          resolve({
+            name: file.name,
+            type: 'image/jpeg',
+            dataUrl: compressed,
+            size: Math.round((compressed.length * 3) / 4)
+          });
+        } catch {
+          resolve({
+            name: file.name,
+            type: file.type || 'image/jpeg',
+            dataUrl: rawDataUrl,
+            size: file.size
+          });
+        }
+      };
+      img.onerror = () =>
+        resolve({
+          name: file.name,
+          type: file.type || 'image/jpeg',
+          dataUrl: rawDataUrl,
+          size: file.size
+        });
+      img.src = rawDataUrl;
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة الصورة المختارة'));
+    reader.readAsDataURL(file);
+  });
+};
+
+interface AttachmentControlProps {
+  attachment?: CustodyAttachment | null;
+  onChange: (attachment: CustodyAttachment | null) => void;
+  onPreview: (attachment: CustodyAttachment) => void;
+  onError: (msg: string) => void;
+  tone?: 'blue' | 'slate' | 'sky';
+}
+
+const AttachmentControl: React.FC<AttachmentControlProps> = ({
+  attachment,
+  onChange,
+  onPreview,
+  onError,
+  tone = 'blue'
+}) => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const processed = await readCustodyAttachmentFile(file);
+      onChange(processed);
+    } catch (err: any) {
+      onError(err?.message || 'تعذر إرفاق المستند');
+    }
+  };
+
+  const buttonTone =
+    tone === 'sky'
+      ? 'bg-white hover:bg-sky-100 text-sky-800 border-sky-300'
+      : tone === 'slate'
+        ? 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300'
+        : 'bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-200';
+
+  const isImage = Boolean(attachment?.type?.startsWith('image/'));
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-1">
+      <input
+        ref={inputRef}
+        type="file"
+        accept="application/pdf,image/*"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
+      {!attachment ? (
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${buttonTone}`}
+        >
+          <Paperclip size={14} />
+          <span>إرفاق مستند</span>
+          <span className="text-[10px] font-bold opacity-75">(PDF أو صورة)</span>
+        </button>
+      ) : (
+        <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-extrabold text-emerald-900">
+          <div className="flex items-center gap-1.5 max-w-[200px] sm:max-w-[260px]">
+            {isImage ? (
+              <ImageIcon size={14} className="text-emerald-600 shrink-0" />
+            ) : (
+              <FileText size={14} className="text-rose-600 shrink-0" />
+            )}
+            <span className="truncate" title={attachment.name}>
+              {attachment.name}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 border-r border-emerald-200 pr-2">
+            <button
+              type="button"
+              onClick={() => onPreview(attachment)}
+              className="px-2 py-0.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+            >
+              <Eye size={12} />
+              <span>عرض</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              className="px-2 py-0.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-black cursor-pointer"
+            >
+              تغيير
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange(null)}
+              className="px-1.5 py-0.5 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-black cursor-pointer"
+              title="حذف المستند"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const createBlankSettlement = (): SettlementEntry => ({
   id: `settle_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
   amountWhole: '',
   amountFraction: '',
   date: '',
+  attachment: null,
   receiptsAfter: []
 });
 
@@ -203,7 +459,8 @@ const createBlankAdditionalReceipt = (): AdditionalReceiptEntry => ({
   id: `receipt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
   amountWhole: '',
   amountFraction: '',
-  date: ''
+  date: '',
+  attachment: null
 });
 
 export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
@@ -322,29 +579,26 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     setSavedLog(loadInitialLog());
   }, [storageKey]);
 
-  const persistLog = (nextList: FinancialCustodyRecord[]) => {
-    setSavedLog(nextList);
+  const persistLog = (nextList: FinancialCustodyRecord[]): boolean => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(nextList));
-    } catch {}
+      setSavedLog(nextList);
+      return true;
+    } catch {
+      showToast('تعذر حفظ المرفقات لأن مساحة التخزين ممتلئة، يرجى تقليل حجم الملف');
+      return false;
+    }
   };
 
   const sectionAdminsList = useMemo(() => {
-    const normSec = normalizeArabic(section || '');
+    const targetCanon = getCanonicalAdminSection(section);
     const normTrk = normalizeArabic(track || '').replace(/^مسار\s+/, '');
 
     const matchesSection = (a: AdminRecord) => {
-      const aSec = normalizeArabic(a.section || '');
-      const aStg = normalizeArabic(a.stage || '');
-      if (normSec === 'بنين') {
-        if (aSec.includes('بنات') || aStg.includes('بنات')) return false;
-        return aSec.includes('بنين') || aStg.includes('بنين') || !aSec;
-      }
-      if (normSec === 'بنات') {
-        if (aSec.includes('بنين') || aStg.includes('بنين')) return false;
-        return aSec.includes('بنات') || aStg.includes('بنات') || !aSec;
-      }
-      return !aSec || aSec === normSec || aSec.includes(normSec);
+      if (!targetCanon) return false;
+      const adminCanon = getCanonicalAdminSection(a.section, a.stage, a.jobTitle);
+      if (!adminCanon) return false;
+      return adminCanon === targetCanon;
     };
 
     const matchesTrack = (a: AdminRecord) => {
@@ -353,19 +607,17 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
       return aTrk === normTrk || aTrk.includes(normTrk) || normTrk.includes(aTrk);
     };
 
+    // الأولوية لإداريي نفس القسم والمسار، ثم إداريي نفس القسم فقط — بدون خلط إداريي الأقسام الأخرى إطلاقاً
     let filtered = staffAdmins.filter((a) => a.name && matchesSection(a) && matchesTrack(a));
     if (filtered.length === 0) {
       filtered = staffAdmins.filter((a) => a.name && matchesSection(a));
     }
-    if (filtered.length === 0) {
-      filtered = staffAdmins.filter((a) => Boolean(a.name));
-    }
 
-    // تضمين أي مسؤول أو معلم محفوظ مسبقاً في السجل لهذا القسم لسهولة اختياره وتعديله مباشرة
+    // تضمين أي مسؤول محفوظ مسبقاً في السجل لنفس القسم تحديداً
     const savedNamesForSection = savedLog
       .filter((r) => {
-        const rSec = normalizeArabic(r.section || '');
-        return !rSec || rSec === normSec;
+        const rCanon = getCanonicalAdminSection(r.section);
+        return Boolean(targetCanon) && rCanon === targetCanon;
       })
       .map((r) => (r.responsibleName || '').trim())
       .filter(Boolean);
@@ -389,14 +641,16 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
   const [receivedWhole, setReceivedWhole] = useState<string>('');
   const [receivedFraction, setReceivedFraction] = useState<string>('');
   const [receivedDate, setReceivedDate] = useState<string>('');
+  const [receivedAttachment, setReceivedAttachment] = useState<CustodyAttachment | null>(null);
   const [settlements, setSettlements] = useState<SettlementEntry[]>(() => [
     createBlankSettlement()
   ]);
 
-  // عرض السجل (إظهار أو إخفاء السجل)
+  // عرض السجل (إظهار أو إخفاء السجل) ومعاينة المستندات
   const [showLogView, setShowLogView] = useState<boolean>(false);
   const [showInlineLog, setShowInlineLog] = useState<boolean>(true);
   const [managingField, setManagingField] = useState<'track' | 'section' | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<CustodyAttachment | null>(null);
 
   // دالة تفريغ الأرقام والبدء من جديد
   const resetFormFields = () => {
@@ -404,10 +658,11 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     setReceivedWhole('');
     setReceivedFraction('');
     setReceivedDate('');
+    setReceivedAttachment(null);
     setSettlements([createBlankSettlement()]);
   };
 
-  // البحث عن سجل محفوظ للمسؤول / المعلم المختار
+  // البحث عن سجل محفوظ للمسؤول / المعلم المختار ضمن نفس القسم
   const findExistingRecordForPerson = (
     personName: string,
     targetTrack: string,
@@ -417,18 +672,20 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     const normPerson = normalizeArabic((personName || '').trim());
     if (!normPerson) return undefined;
     const normTrk = normalizeArabic(targetTrack || '');
-    const normSec = normalizeArabic(targetSection || '');
+    const targetSecCanon = getCanonicalAdminSection(targetSection);
 
-    // الأولوية لنفس المسار والقسم، ثم لنفس الاسم في أي مسار/قسم
+    // الأولوية لنفس المسار والقسم، ثم لنفس الاسم داخل نفس القسم
     return (
       logList.find(
         (r) =>
           normalizeArabic((r.responsibleName || '').trim()) === normPerson &&
           normalizeArabic(r.track || '') === normTrk &&
-          normalizeArabic(r.section || '') === normSec
+          getCanonicalAdminSection(r.section) === targetSecCanon
       ) ||
       logList.find(
-        (r) => normalizeArabic((r.responsibleName || '').trim()) === normPerson
+        (r) =>
+          normalizeArabic((r.responsibleName || '').trim()) === normPerson &&
+          getCanonicalAdminSection(r.section) === targetSecCanon
       )
     );
   };
@@ -439,11 +696,15 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     setReceivedWhole(rec.receivedWhole || '');
     setReceivedFraction(rec.receivedFraction || '');
     setReceivedDate(rec.receivedDate || '');
+    setReceivedAttachment(rec.receivedAttachment || null);
     setSettlements(
       Array.isArray(rec.settlements) && rec.settlements.length > 0
         ? rec.settlements.map((s) => ({
             ...s,
-            receiptsAfter: Array.isArray(s.receiptsAfter) ? s.receiptsAfter : []
+            attachment: s.attachment || null,
+            receiptsAfter: Array.isArray(s.receiptsAfter)
+              ? s.receiptsAfter.map((r) => ({ ...r, attachment: r.attachment || null }))
+              : []
           }))
         : [createBlankSettlement()]
     );
@@ -487,8 +748,13 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
           resetFormFields();
         }
       }
+    } else {
+      // لا يوجد إداريون في هذا القسم: تفريغ المسؤول السابق لعدم خلط الأقسام
+      setResponsibleName('');
+      resetFormFields();
+      setIsConfirmedOk(false);
     }
-  }, [sectionAdminsList]);
+  }, [sectionAdminsList, section]);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const showToast = (msg: string) => {
@@ -700,6 +966,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
       receivedWhole,
       receivedFraction,
       receivedDate: receivedDate || effectiveDate,
+      receivedAttachment,
       settlements,
       receivedAmount: receivedNumeric,
       additionalReceivedAmount: totalAdditionalReceivedNumeric,
@@ -714,14 +981,18 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     let nextList: FinancialCustodyRecord[];
     if (existsInLog) {
       nextList = savedLog.map((r) => (r.id === targetRecordId ? record : r));
-      showToast(`تم تحديث سجل عهدة «${responsibleName}» بنجاح`);
     } else {
       nextList = [record, ...savedLog];
-      showToast(`تم حفظ عهدة «${responsibleName}» في السجل بنجاح`);
     }
 
-    persistLog(nextList);
-    setEditingRecordId(targetRecordId);
+    if (persistLog(nextList)) {
+      showToast(
+        existsInLog
+          ? `تم تحديث سجل عهدة «${responsibleName}» بنجاح`
+          : `تم حفظ عهدة «${responsibleName}» في السجل بنجاح`
+      );
+      setEditingRecordId(targetRecordId);
+    }
   };
 
   // تعديل عهدة من السجل
@@ -786,6 +1057,17 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                         بتاريخ {st.date}
                       </span>
                     )}
+                    {st.attachment && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewAttachment(st.attachment!)}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-black cursor-pointer"
+                        title={st.attachment.name}
+                      >
+                        <Paperclip size={12} />
+                        <span>عرض المستند</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-emerald-700">
@@ -829,6 +1111,17 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                             بتاريخ {rcp.date}
                           </span>
                         )}
+                        {rcp.attachment && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewAttachment(rcp.attachment!)}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white hover:bg-sky-100 text-sky-800 border border-sky-300 text-[11px] font-black cursor-pointer"
+                            title={rcp.attachment.name}
+                          >
+                            <Paperclip size={12} />
+                            <span>عرض المستند</span>
+                          </button>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-blue-800">
@@ -861,6 +1154,66 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[10020] bg-slate-900 text-white px-5 py-2.5 rounded-2xl shadow-xl border border-slate-700 flex items-center gap-2 text-xs sm:text-sm font-bold animate-in fade-in slide-in-from-top-3 duration-200">
           <Check size={16} className="text-emerald-400 shrink-0" />
           <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* نافذة معاينة المستند المرفق (PDF أو صورة) داخل التطبيق */}
+      {previewAttachment && (
+        <div
+          className="fixed inset-0 z-[10015] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewAttachment(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+              <div className="flex items-center gap-2 min-w-0">
+                {previewAttachment.type.startsWith('image/') ? (
+                  <ImageIcon size={18} className="text-emerald-600 shrink-0" />
+                ) : (
+                  <FileText size={18} className="text-rose-600 shrink-0" />
+                )}
+                <span className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                  {previewAttachment.name}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewAttachment.dataUrl}
+                  download={previewAttachment.name}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition-colors"
+                >
+                  <Download size={14} />
+                  <span>تحميل</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewAttachment(null)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-extrabold cursor-pointer"
+                >
+                  <X size={15} />
+                  <span>إغلاق</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto p-4 bg-slate-100 flex items-center justify-center">
+              {previewAttachment.type.startsWith('image/') ? (
+                <img
+                  src={previewAttachment.dataUrl}
+                  alt={previewAttachment.name}
+                  className="max-w-full max-h-[75vh] object-contain rounded-xl shadow-xs bg-white"
+                />
+              ) : (
+                <iframe
+                  src={previewAttachment.dataUrl}
+                  title={previewAttachment.name}
+                  className="w-full h-[75vh] rounded-xl border border-slate-300 bg-white"
+                />
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -993,17 +1346,9 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                         value={section}
                         onChange={(val) => {
                           setSection(val);
-                          const existing = findExistingRecordForPerson(
-                            responsibleName,
-                            track,
-                            val,
-                            savedLog
-                          );
-                          if (existing) {
-                            applyRecordToForm(existing);
-                          } else {
-                            resetFormFields();
-                          }
+                          setResponsibleName('');
+                          resetFormFields();
+                          setIsConfirmedOk(false);
                         }}
                         options={sectionOptions}
                         isAdmin={isAdmin}
@@ -1073,32 +1418,42 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                 {/* 2. تفاصيل المبلغ المستلم والتسويات والاستلامات والمتبقي (تظهر بعد الضغط على OK أو عند اختيار اسم له سجل) */}
                 {isConfirmedOk && (
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-6 animate-in fade-in duration-150">
-                    {/* المبلغ المستلم + التاريخ */}
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end pb-5 border-b border-slate-100">
-                      <div className="md:col-span-7 space-y-1.5">
-                        <label className="block text-xs sm:text-sm font-black text-slate-800">
-                          المبلغ المستلم
-                        </label>
-                        <SimpleSplitAmountBox
-                          wholeValue={receivedWhole}
-                          fractionValue={receivedFraction}
-                          onWholeChange={setReceivedWhole}
-                          onFractionChange={setReceivedFraction}
-                        />
+                    {/* المبلغ المستلم + التاريخ + إرفاق مستند */}
+                    <div className="pb-5 border-b border-slate-100 space-y-3">
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+                        <div className="md:col-span-7 space-y-1.5">
+                          <label className="block text-xs sm:text-sm font-black text-slate-800">
+                            المبلغ المستلم
+                          </label>
+                          <SimpleSplitAmountBox
+                            wholeValue={receivedWhole}
+                            fractionValue={receivedFraction}
+                            onWholeChange={setReceivedWhole}
+                            onFractionChange={setReceivedFraction}
+                          />
+                        </div>
+
+                        <div className="md:col-span-5 space-y-1.5">
+                          <label className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-slate-800">
+                            <Calendar size={15} className="text-blue-600" />
+                            <span>التاريخ</span>
+                          </label>
+                          <input
+                            type="date"
+                            value={receivedDate}
+                            onChange={(e) => setReceivedDate(e.target.value)}
+                            className="w-full py-2.5 px-3.5 bg-white border-2 border-slate-300 focus:border-blue-600 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer"
+                          />
+                        </div>
                       </div>
 
-                      <div className="md:col-span-5 space-y-1.5">
-                        <label className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-slate-800">
-                          <Calendar size={15} className="text-blue-600" />
-                          <span>التاريخ</span>
-                        </label>
-                        <input
-                          type="date"
-                          value={receivedDate}
-                          onChange={(e) => setReceivedDate(e.target.value)}
-                          className="w-full py-2.5 px-3.5 bg-white border-2 border-slate-300 focus:border-blue-600 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer"
-                        />
-                      </div>
+                      <AttachmentControl
+                        attachment={receivedAttachment}
+                        onChange={setReceivedAttachment}
+                        onPreview={setPreviewAttachment}
+                        onError={showToast}
+                        tone="blue"
+                      />
                     </div>
 
                     {/* التسويات (تسوية أولى، ثم صلاحية "استلام"، ثم تسوية ثانية، ...) */}
@@ -1163,6 +1518,17 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                                 />
                               </div>
                             </div>
+
+                            {/* إرفاق مستند لهذه التسوية */}
+                            <AttachmentControl
+                              attachment={settle.attachment || null}
+                              onChange={(att) =>
+                                updateSettlementField(settle.id, { attachment: att })
+                              }
+                              onPreview={setPreviewAttachment}
+                              onError={showToast}
+                              tone="slate"
+                            />
 
                             {/* المتبقي بعد هذه التسوية + زر "استلام" لإضافة مبلغ جديد يضاف مع المبلغ المتبقي قبل التسوية التالية */}
                             <div className="pt-2.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-black">
@@ -1260,6 +1626,19 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                                   />
                                 </div>
                               </div>
+
+                              {/* إرفاق مستند لعملية الاستلام */}
+                              <AttachmentControl
+                                attachment={rcp.attachment || null}
+                                onChange={(att) =>
+                                  updateReceiptAfterSettlement(settle.id, rcp.id, {
+                                    attachment: att
+                                  })
+                                }
+                                onPreview={setPreviewAttachment}
+                                onError={showToast}
+                                tone="sky"
+                              />
 
                               {/* المبلغ الإجمالي بعد إضافة الاستلام إلى المتبقي */}
                               <div className="pt-2 border-t border-sky-200/80 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-black">
@@ -1421,6 +1800,17 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                                   <span className="text-indigo-700 tabular-nums-clean">
                                     {rec.lastDate || '—'}
                                   </span>
+                                  {rec.receivedAttachment && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewAttachment(rec.receivedAttachment!)}
+                                      className="mr-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-black cursor-pointer align-middle"
+                                      title={rec.receivedAttachment.name}
+                                    >
+                                      <Paperclip size={12} />
+                                      <span>مستند الاستلام الأول</span>
+                                    </button>
+                                  )}
                                 </div>
 
                                 <div className="flex items-center gap-1.5">
@@ -1532,6 +1922,17 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                                 <span className="text-indigo-700 tabular-nums-clean">
                                   {rec.lastDate || rec.receivedDate || '—'}
                                 </span>
+                                {rec.receivedAttachment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewAttachment(rec.receivedAttachment!)}
+                                    className="mr-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-black cursor-pointer align-middle"
+                                    title={rec.receivedAttachment.name}
+                                  >
+                                    <Paperclip size={12} />
+                                    <span>مستند الاستلام الأول</span>
+                                  </button>
+                                )}
                               </div>
                               <div className="text-[11px] font-bold text-slate-500">
                                 {rec.track} • {rec.section} • إجمالي التسويات:{' '}
