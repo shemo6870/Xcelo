@@ -19,7 +19,9 @@ import {
   Users,
   ChevronDown,
   ChevronUp,
-  Layers
+  Layers,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { ManagedSelectField } from './ManagedSelectField';
@@ -42,6 +44,12 @@ import {
   sanitizeForFirestore
 } from '../lib/api';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import {
+  loadCloudRecords,
+  saveCloudRecord,
+  deleteCloudRecord,
+  mergeAndBackfillCloudRecords
+} from '../lib/cloudPersistence';
 
 interface ExternalEvaluationScreenProps {
   onBack: () => void;
@@ -342,6 +350,22 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
 
   // شاشة السجلات والفلاتر
   const [showRecordsView, setShowRecordsView] = useState<boolean>(false);
+  const [hideInlineRecords, setHideInlineRecords] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ext_eval_hide_inline_records') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleHideInlineRecords = () => {
+    setHideInlineRecords((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('ext_eval_hide_inline_records', String(next));
+      } catch {}
+      return next;
+    });
+  };
   const [filterEvalYear, setFilterEvalYear] = useState<string>(() => activeTopBarEvalYear);
   const [filterCycle, setFilterCycle] = useState<string>('الكل');
   const [filterSection, setFilterSection] = useState<string>('الكل');
@@ -455,21 +479,35 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
     setAllComplexRecords(localList);
 
     let cancelled = false;
-    getDoc(doc(db, 'external_eval_records', firestoreDocId))
-      .then((snap) => {
-        if (cancelled || !snap.exists()) return;
-        const remoteRecords = snap.data()?.records;
-        if (!Array.isArray(remoteRecords)) return;
-        const map = new Map<string, ExternalEvalRecord>();
-        localList.forEach((r) => map.set(r.id, r));
-        remoteRecords.forEach((r: any) => {
-          if (r && r.id) {
-            map.set(r.id, normalizeRecord(r));
-          }
-        });
-        const merged = Array.from(map.values()).sort((a, b) =>
-          (b.createdAt || '').localeCompare(a.createdAt || '')
+    Promise.all([
+      loadCloudRecords<ExternalEvalRecord>('external_eval_items', complexName),
+      getDoc(doc(db, 'external_eval_records', firestoreDocId))
+        .then((snap) =>
+          snap.exists() && !snap.data()?.migratedToItems && Array.isArray(snap.data()?.records)
+            ? snap.data()?.records
+            : []
+        )
+        .catch(() => [])
+    ])
+      .then(async ([cloudItems, legacyRemote]) => {
+        if (cancelled) return;
+        const normalizedCloud = cloudItems.map((r) => normalizeRecord(r));
+        const normalizedLegacy = legacyRemote
+          .filter((r: any) => r && r.id)
+          .map((r: any) => normalizeRecord(r));
+        const merged = await mergeAndBackfillCloudRecords(
+          'external_eval_items',
+          [...localList, ...normalizedLegacy],
+          normalizedCloud
         );
+        if (normalizedLegacy.length > 0) {
+          setDoc(
+            doc(db, 'external_eval_records', firestoreDocId),
+            sanitizeForFirestore({ migratedToItems: true, migratedAt: new Date().toISOString() }),
+            { merge: true }
+          ).catch(() => {});
+        }
+        if (cancelled) return;
         setAllComplexRecords(merged);
         try {
           localStorage.setItem(complexStorageKey, JSON.stringify(merged));
@@ -480,22 +518,13 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
     return () => {
       cancelled = true;
     };
-  }, [complexStorageKey, firestoreDocId]);
+  }, [complexStorageKey, firestoreDocId, complexName]);
 
   const persistAllRecords = (nextList: ExternalEvalRecord[]) => {
     setAllComplexRecords(nextList);
     try {
       localStorage.setItem(complexStorageKey, JSON.stringify(nextList));
     } catch {}
-    setDoc(
-      doc(db, 'external_eval_records', firestoreDocId),
-      sanitizeForFirestore({
-        complexName,
-        records: nextList,
-        updatedAt: new Date().toISOString()
-      }),
-      { merge: true }
-    ).catch(() => {});
   };
 
   // السجلات المرتبطة بعام التقييم المختار حالياً
@@ -586,6 +615,7 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
     }
 
     persistAllRecords(nextList);
+    saveCloudRecord('external_eval_items', newRecord);
     setEditingRecordId(null);
     resetDetailInputs();
   };
@@ -624,6 +654,7 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
   const handleDeleteRecord = (id: string) => {
     const nextList = allComplexRecords.filter((r) => r.id !== id);
     persistAllRecords(nextList);
+    deleteCloudRecord('external_eval_items', id);
     if (editingRecordId === id) {
       setEditingRecordId(null);
     }
@@ -682,82 +713,202 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
     });
   }, [allComplexRecords, filterEvalYear, filterCycle, filterSection, filterStage]);
 
-  const renderRecordDetails = (rec: ExternalEvalRecord) => {
-    const mainDomains = [
-      { label: 'إدارة مدرسية', value: rec.schoolAdminPercentage, cls: 'bg-blue-50 text-blue-900 border-blue-200' },
-      { label: 'تعليم وتعلم', value: rec.teachingLearningPercentage, cls: 'bg-indigo-50 text-indigo-900 border-indigo-200' },
-      { label: 'نواتج التعلم', value: rec.learningOutcomesPercentage, cls: 'bg-emerald-50 text-emerald-900 border-emerald-200' },
-      { label: 'بيئة مدرسية', value: rec.schoolEnvironmentPercentage, cls: 'bg-amber-50 text-amber-900 border-amber-200' }
-    ].filter((item) => item.value);
-
-    const detailedItems = [
-      { label: 'التخطيط', value: rec.planningPercentage },
-      { label: 'قيادة العملية التعليمية', value: rec.leadershipPercentage },
-      { label: 'المجتمع المدرسي', value: rec.communityPercentage },
-      { label: 'التطوير المؤسسي', value: rec.institutionalDevPercentage || rec.developmentPercentage },
-      { label: 'بناء خبرات التعلم', value: rec.buildingLearningExpPercentage },
-      { label: 'تقويم التعلم', value: rec.learningAssessmentPercentage },
-      { label: 'التحصيل التعليمي', value: rec.educationalAchievementPercentage },
-      { label: 'التطور الشخصي والصحي والاجتماعي', value: rec.personalHealthSocialPercentage },
-      { label: 'المبنى المدرسي', value: rec.schoolBuildingPercentage },
-      { label: 'الأمن والسلامة', value: rec.safetySecurityPercentage }
-    ].filter((item) => item.value);
+  // عرض كل سجل تقويم خارجي كبطاقة منظمة ومرتبة:
+  // 1) ترويسة السجل (المسار، القسم، المرحلة، الدورة والعام، وأزرار التعديل والحذف)
+  // 2) شريط البيانات الأساسية (الرقم الوزاري، عدد الطلبة الإجمالي، الأداء العام للمدرسة)
+  // 3) المجالات الأربعة بجانب بعضها وتحت كل مجال مؤشراته التفصيلية التابعة له فقط
+  const renderRecordCard = (rec: ExternalEvalRecord, idx: number) => {
+    const domainBlocks = [
+      {
+        title: 'إدارة مدرسية',
+        mainValue: rec.schoolAdminPercentage,
+        icon: <Building2 size={15} className="text-blue-600 shrink-0" />,
+        headerBg: 'bg-blue-50/90 border-blue-200',
+        titleText: 'text-blue-900',
+        cardBorder: 'border-blue-200/80',
+        subItems: [
+          { label: 'التخطيط', value: rec.planningPercentage },
+          { label: 'قيادة العملية التعليمية', value: rec.leadershipPercentage },
+          { label: 'المجتمع المدرسي', value: rec.communityPercentage },
+          {
+            label: 'التطوير المؤسسي',
+            value: rec.institutionalDevPercentage || rec.developmentPercentage
+          }
+        ]
+      },
+      {
+        title: 'تعليم وتعلم',
+        mainValue: rec.teachingLearningPercentage,
+        icon: <BookOpen size={15} className="text-indigo-600 shrink-0" />,
+        headerBg: 'bg-indigo-50/90 border-indigo-200',
+        titleText: 'text-indigo-900',
+        cardBorder: 'border-indigo-200/80',
+        subItems: [
+          { label: 'بناء خبرات التعلم', value: rec.buildingLearningExpPercentage },
+          { label: 'تقويم التعلم', value: rec.learningAssessmentPercentage }
+        ]
+      },
+      {
+        title: 'نواتج التعلم',
+        mainValue: rec.learningOutcomesPercentage,
+        icon: <Award size={15} className="text-emerald-600 shrink-0" />,
+        headerBg: 'bg-emerald-50/90 border-emerald-200',
+        titleText: 'text-emerald-900',
+        cardBorder: 'border-emerald-200/80',
+        subItems: [
+          { label: 'التحصيل التعليمي', value: rec.educationalAchievementPercentage },
+          {
+            label: 'التطور الشخصي والصحي والاجتماعي',
+            value: rec.personalHealthSocialPercentage
+          }
+        ]
+      },
+      {
+        title: 'بيئة مدرسية',
+        mainValue: rec.schoolEnvironmentPercentage,
+        icon: <ShieldCheck size={15} className="text-amber-600 shrink-0" />,
+        headerBg: 'bg-amber-50/90 border-amber-200',
+        titleText: 'text-amber-900',
+        cardBorder: 'border-amber-200/80',
+        subItems: [
+          { label: 'المبنى المدرسي', value: rec.schoolBuildingPercentage },
+          { label: 'الأمن والسلامة', value: rec.safetySecurityPercentage }
+        ]
+      }
+    ];
 
     return (
-      <div className="space-y-2">
-        {/* البيانات الأساسية + الأداء العام */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {rec.ministryCode && (
-            <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 border border-slate-200 text-[11px] font-extrabold tabular-nums-clean">
-              الرقم الوزاري: <strong>{rec.ministryCode}</strong>
+      <div
+        key={rec.id}
+        className="rounded-2xl border border-slate-200 bg-white shadow-2xs overflow-hidden transition-all hover:border-blue-300"
+      >
+        {/* 1. ترويسة السجل */}
+        <div className="bg-slate-50 border-b border-slate-200 px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="w-7 h-7 rounded-lg bg-slate-900 text-white font-black text-xs flex items-center justify-center tabular-nums-clean shrink-0">
+              {toEnglishDigits(idx + 1)}
             </span>
-          )}
-          {rec.totalStudents && (
-            <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 border border-slate-200 text-[11px] font-extrabold tabular-nums-clean">
-              الطلبة: <strong>{rec.totalStudents}</strong>
+            <span className="text-xs sm:text-sm font-black text-slate-900">
+              {rec.track} • {rec.section} • {rec.stage}
             </span>
-          )}
-          {rec.overallSchoolPerformance && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-slate-900 text-white text-[11px] font-black tabular-nums-clean">
-              <span>الأداء العام: {rec.overallSchoolPerformance}</span>
-              <PerformanceTierBadge value={rec.overallSchoolPerformance} size="xs" />
+            <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black tabular-nums-clean">
+              {rec.evaluationCycle} — {toEnglishDigits(rec.evaluationYear)}
             </span>
-          )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleEditRecord(rec)}
+              className="px-3 py-1.5 text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
+            >
+              <Edit2 size={12} />
+              <span>تعديل</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDeleteRecord(rec.id)}
+              className="px-3 py-1.5 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
+            >
+              <Trash2 size={12} />
+              <span>حذف</span>
+            </button>
+          </div>
         </div>
 
-        {/* المجالات الأربعة */}
-        {mainDomains.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {mainDomains.map((d) => (
-              <span
-                key={d.label}
-                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-bold ${d.cls}`}
-              >
-                <span>
-                  {d.label}: <strong className="tabular-nums-clean">{d.value}</strong>
-                </span>
-                <PerformanceTierBadge value={d.value} size="xs" />
+        {/* جسم البطاقة */}
+        <div className="p-4 sm:p-5 space-y-4">
+          {/* 2. شريط البيانات الأساسية والأداء العام */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-600">
+                <Hash size={14} className="text-blue-600 shrink-0" />
+                <span>الرقم الوزاري</span>
+              </div>
+              <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums-clean">
+                {rec.ministryCode ? toEnglishDigits(rec.ministryCode) : '—'}
               </span>
-            ))}
-          </div>
-        )}
+            </div>
 
-        {/* المؤشرات التفصيلية المدخلة */}
-        {detailedItems.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
-            {detailedItems.map((sub) => (
-              <span
-                key={sub.label}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 text-slate-700 border border-slate-200 text-[11px] font-bold"
-              >
-                <span>
-                  {sub.label}: <strong className="tabular-nums-clean">{sub.value}</strong>
-                </span>
-                <PerformanceTierBadge value={sub.value} size="xs" />
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-600">
+                <Users size={14} className="text-emerald-600 shrink-0" />
+                <span>عدد الطلبة الإجمالي</span>
+              </div>
+              <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums-clean">
+                {rec.totalStudents ? toEnglishDigits(rec.totalStudents) : '—'}
               </span>
+            </div>
+
+            <div className="rounded-xl bg-slate-900 text-white px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-200">الأداء العام للمدرسة</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs sm:text-sm font-black tabular-nums-clean">
+                  {rec.overallSchoolPerformance || '—'}
+                </span>
+                <PerformanceTierBadge value={rec.overallSchoolPerformance} size="xs" />
+              </div>
+            </div>
+          </div>
+
+          {/* 3. المجالات الأربعة وكل مجال تحته بياناته التفصيلية الخاصة به */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {domainBlocks.map((block) => (
+              <div
+                key={block.title}
+                className={`rounded-xl border ${block.cardBorder} bg-white overflow-hidden flex flex-col`}
+              >
+                {/* رأس المجال الرئيسي ونسبته وتصنيفه */}
+                <div className={`px-3 py-2.5 border-b ${block.headerBg} space-y-1.5`}>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      {block.icon}
+                      <h4 className={`text-xs sm:text-sm font-black ${block.titleText}`}>
+                        {block.title}
+                      </h4>
+                    </div>
+                    <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums-clean">
+                      {block.mainValue || '—'}
+                    </span>
+                  </div>
+                  {block.mainValue && (
+                    <div className="flex justify-end">
+                      <PerformanceTierBadge value={block.mainValue} size="xs" />
+                    </div>
+                  )}
+                </div>
+
+                {/* البيانات التفصيلية التابعة لهذا المجال فقط */}
+                <div className="p-2.5 space-y-1.5 flex-1 bg-slate-50/40">
+                  {block.subItems.map((sub) => (
+                    <div
+                      key={sub.label}
+                      className="rounded-lg bg-white border border-slate-200/80 px-2.5 py-2 flex flex-col gap-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-700 leading-snug">
+                          {sub.label}
+                        </span>
+                        <span
+                          className={`text-xs font-black tabular-nums-clean shrink-0 ${
+                            sub.value ? 'text-slate-900' : 'text-slate-400'
+                          }`}
+                        >
+                          {sub.value || '—'}
+                        </span>
+                      </div>
+                      {sub.value && (
+                        <div className="flex justify-end">
+                          <PerformanceTierBadge value={sub.value} size="xs" />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             ))}
           </div>
-        )}
+        </div>
       </div>
     );
   };
@@ -847,6 +998,26 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
           </div>
 
           <div className="flex items-center gap-2.5">
+            {!showRecordsView && (
+              <button
+                type="button"
+                onClick={toggleHideInlineRecords}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold text-xs sm:text-sm transition-all cursor-pointer border shadow-2xs ${
+                  hideInlineRecords
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+                title={
+                  hideInlineRecords
+                    ? 'إظهار سجل التقويم الخارجي أسفل شاشة المدخلات'
+                    : 'إخفاء سجل التقويم الخارجي من شاشة المدخلات فقط'
+                }
+              >
+                {hideInlineRecords ? <Eye size={15} /> : <EyeOff size={15} />}
+                <span>{hideInlineRecords ? 'إظهار السجل' : 'إخفاء السجل'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowRecordsView((prev) => !prev)}
@@ -1167,75 +1338,35 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
                   </div>
                 )}
 
-                {/* السجلات المحفوظة لعام التقييم المختار أسفل النموذج */}
-                {savedRecords.length > 0 && (
+                {/* السجلات المحفوظة لعام التقييم المختار أسفل النموذج (يمكن إخفاؤها من شاشة المدخلات فقط) */}
+                {!hideInlineRecords && savedRecords.length > 0 && (
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                       <h3 className="text-sm sm:text-base font-black text-slate-800">
                         سجلات التقويم الخارجي لعام {toEnglishDigits(evaluationYear)} (
                         {toEnglishDigits(savedRecords.length)})
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setShowRecordsView(true)}
-                        className="text-xs font-extrabold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                      >
-                        عرض كل السجلات والفلاتر ←
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={toggleHideInlineRecords}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs transition-colors cursor-pointer"
+                        >
+                          <EyeOff size={14} />
+                          <span>إخفاء السجل</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowRecordsView(true)}
+                          className="text-xs font-extrabold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                        >
+                          عرض كل السجلات والفلاتر ←
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="overflow-x-auto rounded-xl border border-slate-200">
-                      <table className="w-full text-xs sm:text-sm text-right border-collapse">
-                        <thead>
-                          <tr className="bg-slate-100 text-slate-700 font-black border-b border-slate-200">
-                            <th className="py-2.5 px-3 text-center">#</th>
-                            <th className="py-2.5 px-3">المسار / القسم / المرحلة</th>
-                            <th className="py-2.5 px-3 text-center">الدورة والعام</th>
-                            <th className="py-2.5 px-3">النتائج والمجالات وتصنيف الأداء</th>
-                            <th className="py-2.5 px-3 text-center">إجراءات</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {savedRecords.map((rec, idx) => (
-                            <tr key={rec.id} className="hover:bg-blue-50/30 transition-colors">
-                              <td className="py-2.5 px-3 text-center font-black text-slate-500 tabular-nums-clean align-top">
-                                {toEnglishDigits(idx + 1)}
-                              </td>
-                              <td className="py-2.5 px-3 font-bold text-slate-800 align-top">
-                                {rec.track} • {rec.section} • {rec.stage}
-                              </td>
-                              <td className="py-2.5 px-3 text-center align-top">
-                                <span className="inline-block px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black tabular-nums-clean whitespace-nowrap">
-                                  {rec.evaluationCycle} — {toEnglishDigits(rec.evaluationYear)}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 align-top">
-                                {renderRecordDetails(rec)}
-                              </td>
-                              <td className="py-2.5 px-3 text-center align-top">
-                                <div className="flex items-center justify-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleEditRecord(rec)}
-                                    className="px-2.5 py-1 text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Edit2 size={12} />
-                                    <span>تعديل</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteRecord(rec.id)}
-                                    className="px-2.5 py-1 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Trash2 size={12} />
-                                    <span>حذف</span>
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <div className="space-y-4">
+                      {savedRecords.map((rec, idx) => renderRecordCard(rec, idx))}
                     </div>
                   </div>
                 )}
@@ -1353,56 +1484,8 @@ export const ExternalEvaluationScreen: React.FC<ExternalEvaluationScreenProps> =
                     لا توجد سجلات مطابقة.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto rounded-xl border border-slate-200">
-                    <table className="w-full text-xs sm:text-sm text-right border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100 text-slate-700 font-black border-b border-slate-200">
-                          <th className="py-2.5 px-3 text-center">#</th>
-                          <th className="py-2.5 px-3">المسار / القسم / المرحلة</th>
-                          <th className="py-2.5 px-3 text-center">الدورة والعام</th>
-                          <th className="py-2.5 px-3">النتائج والمجالات وتصنيف الأداء</th>
-                          <th className="py-2.5 px-3 text-center">إجراءات</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {filteredRecords.map((rec, idx) => (
-                          <tr key={rec.id} className="hover:bg-blue-50/30 transition-colors">
-                            <td className="py-2.5 px-3 text-center font-black text-slate-500 tabular-nums-clean align-top">
-                              {toEnglishDigits(idx + 1)}
-                            </td>
-                            <td className="py-2.5 px-3 font-bold text-slate-800 align-top">
-                              {rec.track} • {rec.section} • {rec.stage}
-                            </td>
-                            <td className="py-2.5 px-3 text-center align-top">
-                              <span className="inline-block px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black tabular-nums-clean whitespace-nowrap">
-                                {rec.evaluationCycle} — {toEnglishDigits(rec.evaluationYear)}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 align-top">{renderRecordDetails(rec)}</td>
-                            <td className="py-2.5 px-3 text-center align-top">
-                              <div className="flex items-center justify-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleEditRecord(rec)}
-                                  className="px-2.5 py-1 text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Edit2 size={12} />
-                                  <span>تعديل</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteRecord(rec.id)}
-                                  className="px-2.5 py-1 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg font-extrabold text-xs flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Trash2 size={12} />
-                                  <span>حذف</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="space-y-4">
+                    {filteredRecords.map((rec, idx) => renderRecordCard(rec, idx))}
                   </div>
                 )}
               </div>

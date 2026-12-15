@@ -42,6 +42,12 @@ import {
   getAllStaffTeachers,
   getYearScopedStorageKey
 } from '../lib/api';
+import {
+  loadCloudRecords,
+  saveCloudRecord,
+  deleteCloudRecord,
+  mergeAndBackfillCloudRecords
+} from '../lib/cloudPersistence';
 
 interface ActivityScreenProps {
   onBack: () => void;
@@ -633,11 +639,83 @@ export const ActivityScreen: React.FC<ActivityScreenProps> = ({
   const [programsByScope, setProgramsByScope] = useState<Record<string, ActivityProgramItem[]>>(
     () => loadInitialScopedMap()
   );
+  const debounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
-  // إعادة التحميل عند تغير المجمع أو العام الدراسي
+  const scheduleCloudItemSave = (item: ActivityProgramItem) => {
+    if (!isItemFilled(item)) return;
+    const prevTimer = debounceTimersRef.current.get(item.id);
+    if (prevTimer) clearTimeout(prevTimer);
+    const timer = setTimeout(() => {
+      saveCloudRecord('activity_programs_records', {
+        ...item,
+        complexName: item.complexName || complexName,
+        academicYear: item.academicYear || academicYear
+      });
+      debounceTimersRef.current.delete(item.id);
+    }, 1000);
+    debounceTimersRef.current.set(item.id, timer);
+  };
+
   useEffect(() => {
-    setProgramsByScope(loadInitialScopedMap());
-  }, [scopedStorageKey]);
+    return () => {
+      debounceTimersRef.current.forEach((t) => clearTimeout(t));
+      debounceTimersRef.current.clear();
+    };
+  }, []);
+
+  // إعادة التحميل والدمج الدائم من Firestore عند تغير المجمع أو العام الدراسي
+  useEffect(() => {
+    const localMap = loadInitialScopedMap();
+    setProgramsByScope(localMap);
+
+    const localFilled: ActivityProgramItem[] = [];
+    Object.values(localMap).forEach((arr) => {
+      if (Array.isArray(arr)) {
+        arr.forEach((it) => {
+          if (it && it.id && isItemFilled(it)) {
+            localFilled.push({
+              ...it,
+              complexName: it.complexName || complexName,
+              academicYear: it.academicYear || academicYear
+            });
+          }
+        });
+      }
+    });
+
+    let cancelled = false;
+    loadCloudRecords<ActivityProgramItem>('activity_programs_records', complexName, academicYear)
+      .then((remoteList) =>
+        mergeAndBackfillCloudRecords('activity_programs_records', localFilled, remoteList)
+      )
+      .then((mergedItems) => {
+        if (cancelled) return;
+        const rebuilt: Record<string, ActivityProgramItem[]> = {};
+        mergedItems.forEach((it) => {
+          const sKey = makeScopeKey(it.track, it.section, it.stage, it.programType);
+          if (!rebuilt[sKey]) rebuilt[sKey] = [];
+          rebuilt[sKey].push(it);
+        });
+        setProgramsByScope((prev) => {
+          // الحفاظ على أي بطاقات فارغة مفتوحة حالياً في الواجهة مع دمج كافة السجلات السحابية الدائمة
+          const combined: Record<string, ActivityProgramItem[]> = { ...rebuilt };
+          (Object.entries(prev) as [string, ActivityProgramItem[]][]).forEach(([k, arr]) => {
+            if ((!combined[k] || combined[k].length === 0) && Array.isArray(arr)) {
+              combined[k] = arr;
+            }
+          });
+          try {
+            localStorage.setItem(scopedStorageKey, JSON.stringify(combined));
+          } catch {}
+          return combined;
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [scopedStorageKey, complexName, academicYear]);
 
   // حفظ فوري في localStorage عند أي تعديل في أي برنامج
   const persistScopedMap = (nextMap: Record<string, ActivityProgramItem[]>) => {
@@ -723,16 +801,24 @@ export const ActivityScreen: React.FC<ActivityScreenProps> = ({
     }, 3200);
   };
 
-  // تحديث بطاقة معينة داخل البرنامج الحالي فقط (مع حفظ فوري في هذا البرنامج فقط)
+  // تحديث بطاقة معينة داخل البرنامج الحالي فقط (مع حفظ فوري محلياً وسحابياً بتأخير بسيط)
   const updateCurrentProgramItem = (
     itemId: string,
     patch: Partial<ActivityProgramItem>
   ) => {
     setProgramsByScope((prev) => {
       const currentList = prev[currentScopeKey] || currentProgramItems;
-      const updatedList = currentList.map((item) =>
-        item.id === itemId ? { ...item, ...patch } : item
-      );
+      let updatedTarget: ActivityProgramItem | null = null;
+      const updatedList = currentList.map((item) => {
+        if (item.id === itemId) {
+          updatedTarget = { ...item, ...patch };
+          return updatedTarget;
+        }
+        return item;
+      });
+      if (updatedTarget) {
+        scheduleCloudItemSave(updatedTarget);
+      }
       const next = {
         ...prev,
         [currentScopeKey]: updatedList
@@ -764,8 +850,15 @@ export const ActivityScreen: React.FC<ActivityScreenProps> = ({
     showToast(`تمت إضافة برنامج جديد في «${selectedProgram}»`);
   };
 
-  // حذف بطاقة من البرنامج المختار حالياً فقط
+  // حذف بطاقة من البرنامج المختار حالياً فقط (حذف نهائي عند ضغط المستخدم صراحةً)
   const handleDeleteProgramCard = (itemId: string) => {
+    const pendingTimer = debounceTimersRef.current.get(itemId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      debounceTimersRef.current.delete(itemId);
+    }
+    deleteCloudRecord('activity_programs_records', itemId);
+
     const currentList = programsByScope[currentScopeKey] || currentProgramItems;
     const remaining = currentList.filter((item) => item.id !== itemId);
     const nextList =
@@ -790,13 +883,23 @@ export const ActivityScreen: React.FC<ActivityScreenProps> = ({
     showToast(`تم حذف البرنامج من «${selectedProgram}»`);
   };
 
-  // تأكيد حفظ جميع البرامج الخاصة بالبرنامج المختار حالياً
-  const handleSaveCurrentProgram = () => {
+  // تأكيد حفظ جميع البرامج الخاصة بالبرنامج المختار حالياً بشكل دائم في Firestore
+  const handleSaveCurrentProgram = async () => {
     persistScopedMap({
       ...programsByScope,
       [currentScopeKey]: currentProgramItems
     });
-    showToast(`تم حفظ البيانات في «${selectedProgram}» بنجاح`);
+    const filled = currentProgramItems.filter(isItemFilled);
+    await Promise.all(
+      filled.map((item) =>
+        saveCloudRecord('activity_programs_records', {
+          ...item,
+          complexName: item.complexName || complexName,
+          academicYear: item.academicYear || academicYear
+        })
+      )
+    );
+    showToast(`تم حفظ البيانات في «${selectedProgram}» بشكل دائم بنجاح`);
   };
 
   const modalContent = (

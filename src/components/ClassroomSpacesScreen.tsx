@@ -32,6 +32,12 @@ import {
   fetchCustomOptionsFromFirestore
 } from '../lib/customOptions';
 import { getYearScopedStorageKey } from '../lib/api';
+import {
+  loadCloudRecords,
+  saveCloudRecord,
+  deleteCloudRecord,
+  mergeAndBackfillCloudRecords
+} from '../lib/cloudPersistence';
 
 interface ClassroomSpacesScreenProps {
   onBack: () => void;
@@ -316,9 +322,29 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
     loadInitialSavedRecords()
   );
 
+  // جلب الفراغات الدراسية الدائمة من Firestore ودمج/رفع أي سجلات محلية قديمة تلقائياً
   useEffect(() => {
-    setSavedRecords(loadInitialSavedRecords());
-  }, [storageKey]);
+    const localList = loadInitialSavedRecords();
+    setSavedRecords(localList);
+
+    let cancelled = false;
+    loadCloudRecords<ClassroomSpaceItem>('classroom_spaces_records', complexName, academicYear)
+      .then((remoteList) =>
+        mergeAndBackfillCloudRecords('classroom_spaces_records', localList, remoteList)
+      )
+      .then((merged) => {
+        if (cancelled) return;
+        setSavedRecords(merged);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(merged));
+        } catch {}
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey, complexName, academicYear]);
 
   const persistRecords = (nextRecords: ClassroomSpaceItem[]) => {
     setSavedRecords(nextRecords);
@@ -380,6 +406,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
     }
 
     persistRecords(nextList);
+    saveCloudRecord('classroom_spaces_records', newItem);
 
     // تفريغ حقول الإدخال الرقمية استعداداً لإضافة مرفق آخر بسهولة
     setEditingId(null);
@@ -412,6 +439,7 @@ export const ClassroomSpacesScreen: React.FC<ClassroomSpacesScreenProps> = ({
   const handleDeleteRecord = (id: string) => {
     const nextList = savedRecords.filter((r) => r.id !== id);
     persistRecords(nextList);
+    deleteCloudRecord('classroom_spaces_records', id);
     if (editingId === id) {
       setEditingId(null);
       setCodeNumber('');

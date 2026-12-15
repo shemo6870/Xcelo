@@ -34,6 +34,12 @@ import {
   sanitizeForFirestore
 } from '../lib/api';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import {
+  loadCloudRecords,
+  saveCloudRecord,
+  deleteCloudRecord,
+  mergeAndBackfillCloudRecords
+} from '../lib/cloudPersistence';
 
 interface QudratTahsiliScreenProps {
   onBack: () => void;
@@ -265,24 +271,41 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
     setAllComplexRecords(localList);
 
     let cancelled = false;
-    getDoc(doc(db, 'qudrat_tahsili_records', firestoreDocId))
-      .then((snap) => {
-        if (cancelled || !snap.exists()) return;
-        const remoteRecords = snap.data()?.records;
-        if (!Array.isArray(remoteRecords)) return;
-        const map = new Map<string, QudratTahsiliRecord>();
-        localList.forEach((r) => map.set(r.id, r));
-        remoteRecords.forEach((r: any) => {
-          if (r && r.id) {
-            map.set(r.id, {
-              ...r,
-              resultEntryYear: r.resultEntryYear || r.academicYear || academicYear
-            });
-          }
-        });
-        const merged = Array.from(map.values()).sort((a, b) =>
-          (b.createdAt || '').localeCompare(a.createdAt || '')
+    Promise.all([
+      loadCloudRecords<QudratTahsiliRecord>('qudrat_tahsili_items', complexName),
+      getDoc(doc(db, 'qudrat_tahsili_records', firestoreDocId))
+        .then((snap) =>
+          snap.exists() && !snap.data()?.migratedToItems && Array.isArray(snap.data()?.records)
+            ? snap.data()?.records
+            : []
+        )
+        .catch(() => [])
+    ])
+      .then(async ([cloudItems, legacyRemote]) => {
+        if (cancelled) return;
+        const normalizedCloud = cloudItems.map((r) => ({
+          ...r,
+          resultEntryYear: r.resultEntryYear || r.academicYear || academicYear
+        }));
+        const normalizedLegacy = legacyRemote
+          .filter((r: any) => r && r.id)
+          .map((r: any) => ({
+            ...r,
+            resultEntryYear: r.resultEntryYear || r.academicYear || academicYear
+          }));
+        const merged = await mergeAndBackfillCloudRecords(
+          'qudrat_tahsili_items',
+          [...localList, ...normalizedLegacy],
+          normalizedCloud
         );
+        if (normalizedLegacy.length > 0) {
+          setDoc(
+            doc(db, 'qudrat_tahsili_records', firestoreDocId),
+            sanitizeForFirestore({ migratedToItems: true, migratedAt: new Date().toISOString() }),
+            { merge: true }
+          ).catch(() => {});
+        }
+        if (cancelled) return;
         setAllComplexRecords(merged);
         try {
           localStorage.setItem(complexStorageKey, JSON.stringify(merged));
@@ -293,22 +316,13 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [complexStorageKey, firestoreDocId]);
+  }, [complexStorageKey, firestoreDocId, complexName]);
 
   const persistAllRecords = (nextList: QudratTahsiliRecord[]) => {
     setAllComplexRecords(nextList);
     try {
       localStorage.setItem(complexStorageKey, JSON.stringify(nextList));
     } catch {}
-    setDoc(
-      doc(db, 'qudrat_tahsili_records', firestoreDocId),
-      sanitizeForFirestore({
-        complexName,
-        records: nextList,
-        updatedAt: new Date().toISOString()
-      }),
-      { merge: true }
-    ).catch(() => {});
   };
 
   // السجلات الظاهرة للعام الدراسي المحدد في الشريط العلوي (تشمل السجلات التي عام إدخال نتيجتها يطابق العام أو أُضيفت فيه)
@@ -354,6 +368,7 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
     }
 
     persistAllRecords(nextList);
+    saveCloudRecord('qudrat_tahsili_items', newRecord);
     setEditingRecordId(null);
     setMinistryCode('');
     setScore('');
@@ -382,6 +397,7 @@ export const QudratTahsiliScreen: React.FC<QudratTahsiliScreenProps> = ({
   const handleDeleteRecord = (id: string) => {
     const nextList = allComplexRecords.filter((r) => r.id !== id);
     persistAllRecords(nextList);
+    deleteCloudRecord('qudrat_tahsili_items', id);
     if (editingRecordId === id) {
       setEditingRecordId(null);
     }

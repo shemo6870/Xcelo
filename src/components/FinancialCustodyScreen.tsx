@@ -35,6 +35,14 @@ import {
   getAllStaffAdmins,
   getYearScopedStorageKey
 } from '../lib/api';
+import {
+  loadCloudRecords,
+  saveCloudRecord,
+  deleteCloudRecord,
+  saveCustodyAttachmentToCloud,
+  loadCustodyAttachmentFromCloud,
+  deleteCustodyAttachmentFromCloud
+} from '../lib/cloudPersistence';
 
 interface FinancialCustodyScreenProps {
   onBack: () => void;
@@ -44,6 +52,7 @@ interface FinancialCustodyScreenProps {
 }
 
 export interface CustodyAttachment {
+  attachmentId?: string;
   name: string;
   type: string;
   dataUrl: string;
@@ -574,20 +583,167 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
   };
 
   const [savedLog, setSavedLog] = useState<FinancialCustodyRecord[]>(() => loadInitialLog());
+  const [isSavingCloud, setIsSavingCloud] = useState<boolean>(false);
+  const [isLoadingAttachment, setIsLoadingAttachment] = useState<boolean>(false);
+  const attachmentCacheRef = useRef<Map<string, CustodyAttachment>>(new Map());
 
+  // رفع أي مرفق إلى Firestore وتخزين مرجع خفيف داخل سجل العهدة لتفادي حدود الحجم
+  const offloadAttachmentToCloud = async (
+    att: CustodyAttachment | null | undefined
+  ): Promise<CustodyAttachment | null> => {
+    if (!att) return null;
+    const attId =
+      att.attachmentId || `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+    if (att.dataUrl) {
+      attachmentCacheRef.current.set(attId, { ...att, attachmentId: attId });
+      await saveCustodyAttachmentToCloud({
+        attachmentId: attId,
+        name: att.name,
+        type: att.type,
+        size: att.size,
+        dataUrl: att.dataUrl,
+        complexName
+      });
+    }
+    return {
+      attachmentId: attId,
+      name: att.name,
+      type: att.type,
+      size: att.size,
+      dataUrl: ''
+    };
+  };
+
+  const prepareRecordForCloud = async (
+    rec: FinancialCustodyRecord
+  ): Promise<FinancialCustodyRecord> => {
+    const cleanReceivedAtt = await offloadAttachmentToCloud(rec.receivedAttachment);
+    const cleanSettlements = await Promise.all(
+      (Array.isArray(rec.settlements) ? rec.settlements : []).map(async (st) => {
+        const cleanStAtt = await offloadAttachmentToCloud(st.attachment);
+        const cleanReceipts = await Promise.all(
+          (Array.isArray(st.receiptsAfter) ? st.receiptsAfter : []).map(async (rcp) => ({
+            ...rcp,
+            attachment: await offloadAttachmentToCloud(rcp.attachment)
+          }))
+        );
+        return {
+          ...st,
+          attachment: cleanStAtt,
+          receiptsAfter: cleanReceipts
+        };
+      })
+    );
+    return {
+      ...rec,
+      complexName: rec.complexName || complexName,
+      academicYear: rec.academicYear || academicYear,
+      receivedAttachment: cleanReceivedAtt,
+      settlements: cleanSettlements
+    };
+  };
+
+  const stripHeavyDataUrlsForLocalCache = (
+    list: FinancialCustodyRecord[]
+  ): FinancialCustodyRecord[] =>
+    list.map((rec) => ({
+      ...rec,
+      receivedAttachment: rec.receivedAttachment
+        ? {
+            ...rec.receivedAttachment,
+            dataUrl: rec.receivedAttachment.attachmentId ? '' : rec.receivedAttachment.dataUrl
+          }
+        : null,
+      settlements: (Array.isArray(rec.settlements) ? rec.settlements : []).map((st) => ({
+        ...st,
+        attachment: st.attachment
+          ? {
+              ...st.attachment,
+              dataUrl: st.attachment.attachmentId ? '' : st.attachment.dataUrl
+            }
+          : null,
+        receiptsAfter: (Array.isArray(st.receiptsAfter) ? st.receiptsAfter : []).map((rcp) => ({
+          ...rcp,
+          attachment: rcp.attachment
+            ? {
+                ...rcp.attachment,
+                dataUrl: rcp.attachment.attachmentId ? '' : rcp.attachment.dataUrl
+              }
+            : null
+        }))
+      }))
+    }));
+
+  const saveLocalCacheSafe = (nextList: FinancialCustodyRecord[]) => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(stripHeavyDataUrlsForLocalCache(nextList)));
+    } catch {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify([]));
+      } catch {}
+    }
+  };
+
+  // تحميل السجلات الدائمة من Firestore عند فتح الشاشة ودمج/رفع أي سجلات محلية قديمة تلقائياً
   useEffect(() => {
-    setSavedLog(loadInitialLog());
-  }, [storageKey]);
+    const localList = loadInitialLog();
+    setSavedLog(localList);
+
+    let cancelled = false;
+    loadCloudRecords<FinancialCustodyRecord>(
+      'financial_custody_records',
+      complexName,
+      academicYear
+    )
+      .then(async (remoteList) => {
+        if (cancelled) return;
+        const remoteMap = new Map<string, FinancialCustodyRecord>();
+        remoteList.forEach((r) => {
+          if (r && r.id) remoteMap.set(r.id, r);
+        });
+
+        // رفع أي سجل محلي قديم غير متزامن بعد ليُحفظ للأبد (دون إعادة إحياء سجل سبق حذفه)
+        const missingLocal = localList.filter(
+          (r) => r && r.id && !remoteMap.has(r.id) && !(r as any)._cloudSynced
+        );
+        const uploadedLocals: FinancialCustodyRecord[] = [];
+        for (const locRec of missingLocal) {
+          try {
+            const prepared = await prepareRecordForCloud(locRec);
+            const ok = await saveCloudRecord('financial_custody_records', prepared);
+            uploadedLocals.push(ok ? ({ ...prepared, _cloudSynced: true } as any) : prepared);
+          } catch {
+            uploadedLocals.push(locRec);
+          }
+        }
+
+        const mergedMap = new Map<string, FinancialCustodyRecord>();
+        remoteList.forEach((r) => {
+          if (r && r.id) mergedMap.set(r.id, r);
+        });
+        uploadedLocals.forEach((r) => {
+          if (r && r.id && !mergedMap.has(r.id)) mergedMap.set(r.id, r);
+        });
+
+        const merged = Array.from(mergedMap.values()).sort((a, b) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+        if (!cancelled) {
+          setSavedLog(merged);
+          saveLocalCacheSafe(merged);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey, complexName, academicYear]);
 
   const persistLog = (nextList: FinancialCustodyRecord[]): boolean => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(nextList));
-      setSavedLog(nextList);
-      return true;
-    } catch {
-      showToast('تعذر حفظ المرفقات لأن مساحة التخزين ممتلئة، يرجى تقليل حجم الملف');
-      return false;
-    }
+    setSavedLog(nextList);
+    saveLocalCacheSafe(nextList);
+    return true;
   };
 
   const sectionAdminsList = useMemo(() => {
@@ -651,6 +807,39 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
   const [showInlineLog, setShowInlineLog] = useState<boolean>(true);
   const [managingField, setManagingField] = useState<'track' | 'section' | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<CustodyAttachment | null>(null);
+
+  const handleOpenAttachmentPreview = async (att: CustodyAttachment) => {
+    if (!att) return;
+    if (att.dataUrl) {
+      setPreviewAttachment(att);
+      return;
+    }
+    if (att.attachmentId) {
+      const cached = attachmentCacheRef.current.get(att.attachmentId);
+      if (cached && cached.dataUrl) {
+        setPreviewAttachment(cached);
+        return;
+      }
+      setIsLoadingAttachment(true);
+      setPreviewAttachment({ ...att, dataUrl: '' });
+      const loaded = await loadCustodyAttachmentFromCloud(att.attachmentId);
+      setIsLoadingAttachment(false);
+      if (loaded && loaded.dataUrl) {
+        const fullAtt: CustodyAttachment = {
+          attachmentId: att.attachmentId,
+          name: loaded.name || att.name,
+          type: loaded.type || att.type,
+          dataUrl: loaded.dataUrl,
+          size: loaded.size || att.size
+        };
+        attachmentCacheRef.current.set(att.attachmentId, fullAtt);
+        setPreviewAttachment(fullAtt);
+      } else {
+        setPreviewAttachment(null);
+        showToast('تعذر تحميل المستند المرفق، يرجى المحاولة مرة أخرى');
+      }
+    }
+  };
 
   // دالة تفريغ الأرقام والبدء من جديد
   const resetFormFields = () => {
@@ -927,71 +1116,86 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     setShowLogView(false);
   };
 
-  // عند الضغط على حفظ: تحفظ في السجل أن فلان استلم كذا وتبقى كذا بتاريخ كذا
-  const handleSaveToLog = () => {
+  // عند الضغط على حفظ: تحفظ بشكل دائم في قاعدة البيانات السحابية Firestore والسجل المحلي
+  const handleSaveToLog = async () => {
     if (!responsibleName.trim()) {
       showToast('يرجى اختيار المسؤول أولاً');
       return;
     }
+    if (isSavingCloud) return;
+    setIsSavingCloud(true);
 
-    // تحديد التاريخ المعتمد للعملية (تاريخ آخر تسوية/استلام أو تاريخ الاستلام الأول أو تاريخ اليوم)
-    let latestDate = receivedDate || '';
-    settlements.forEach((s) => {
-      if ((s.date || '').trim() !== '') latestDate = s.date;
-      (s.receiptsAfter || []).forEach((r) => {
-        if ((r.date || '').trim() !== '') latestDate = r.date;
+    try {
+      // تحديد التاريخ المعتمد للعملية (تاريخ آخر تسوية/استلام أو تاريخ الاستلام الأول أو تاريخ اليوم)
+      let latestDate = receivedDate || '';
+      settlements.forEach((s) => {
+        if ((s.date || '').trim() !== '') latestDate = s.date;
+        (s.receiptsAfter || []).forEach((r) => {
+          if ((r.date || '').trim() !== '') latestDate = r.date;
+        });
       });
-    });
-    const effectiveDate = latestDate || new Date().toISOString().slice(0, 10);
+      const effectiveDate = latestDate || new Date().toISOString().slice(0, 10);
 
-    // إذا كان للمسؤول سجل محفوظ مسبقاً، نقوم بتحديثه مباشرة
-    const matchingExisting = findExistingRecordForPerson(
-      responsibleName,
-      track,
-      section,
-      savedLog
-    );
-    const targetRecordId =
-      editingRecordId ||
-      matchingExisting?.id ||
-      `custody_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-    const record: FinancialCustodyRecord = {
-      id: targetRecordId,
-      complexName,
-      academicYear,
-      track,
-      section,
-      responsibleName: responsibleName.trim(),
-      receivedWhole,
-      receivedFraction,
-      receivedDate: receivedDate || effectiveDate,
-      receivedAttachment,
-      settlements,
-      receivedAmount: receivedNumeric,
-      additionalReceivedAmount: totalAdditionalReceivedNumeric,
-      totalReceivedAmount: totalAllReceivedNumeric,
-      totalSettledAmount: totalSettledNumeric,
-      remainingAmount: finalRemainingNumeric,
-      lastDate: effectiveDate,
-      createdAt: new Date().toISOString()
-    };
-
-    const existsInLog = savedLog.some((r) => r.id === targetRecordId);
-    let nextList: FinancialCustodyRecord[];
-    if (existsInLog) {
-      nextList = savedLog.map((r) => (r.id === targetRecordId ? record : r));
-    } else {
-      nextList = [record, ...savedLog];
-    }
-
-    if (persistLog(nextList)) {
-      showToast(
-        existsInLog
-          ? `تم تحديث سجل عهدة «${responsibleName}» بنجاح`
-          : `تم حفظ عهدة «${responsibleName}» في السجل بنجاح`
+      // إذا كان للمسؤول سجل محفوظ مسبقاً، نقوم بتحديثه مباشرة
+      const matchingExisting = findExistingRecordForPerson(
+        responsibleName,
+        track,
+        section,
+        savedLog
       );
+      const targetRecordId =
+        editingRecordId ||
+        matchingExisting?.id ||
+        `custody_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      const rawRecord: FinancialCustodyRecord = {
+        id: targetRecordId,
+        complexName,
+        academicYear,
+        track,
+        section,
+        responsibleName: responsibleName.trim(),
+        receivedWhole,
+        receivedFraction,
+        receivedDate: receivedDate || effectiveDate,
+        receivedAttachment,
+        settlements,
+        receivedAmount: receivedNumeric,
+        additionalReceivedAmount: totalAdditionalReceivedNumeric,
+        totalReceivedAmount: totalAllReceivedNumeric,
+        totalSettledAmount: totalSettledNumeric,
+        remainingAmount: finalRemainingNumeric,
+        lastDate: effectiveDate,
+        createdAt: matchingExisting?.createdAt || new Date().toISOString()
+      };
+
+      const cloudRecord = await prepareRecordForCloud(rawRecord);
+      const savedOk = await saveCloudRecord('financial_custody_records', cloudRecord);
+      const storedRecord = (
+        savedOk ? { ...cloudRecord, _cloudSynced: true } : cloudRecord
+      ) as FinancialCustodyRecord;
+
+      const existsInLog = savedLog.some((r) => r.id === targetRecordId);
+      const nextList: FinancialCustodyRecord[] = existsInLog
+        ? savedLog.map((r) => (r.id === targetRecordId ? storedRecord : r))
+        : [storedRecord, ...savedLog];
+
+      persistLog(nextList);
       setEditingRecordId(targetRecordId);
+      setReceivedAttachment(storedRecord.receivedAttachment || null);
+      setSettlements(storedRecord.settlements);
+
+      if (savedOk) {
+        showToast(
+          existsInLog
+            ? `تم تحديث وحفظ عهدة «${responsibleName}» بشكل دائم بنجاح`
+            : `تم حفظ عهدة «${responsibleName}» بشكل دائم في السجل بنجاح`
+        );
+      } else {
+        showToast('تم الحفظ محلياً مؤقتاً، يرجى التأكد من الاتصال بالإنترنت للمزامنة السحابية');
+      }
+    } finally {
+      setIsSavingCloud(false);
     }
   };
 
@@ -1004,14 +1208,31 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
     setShowLogView(false);
   };
 
-  // حذف عهدة من السجل
-  const handleDeleteFromLog = (id: string) => {
+  // حذف عهدة من السجل (فقط عند ضغط المستخدم على زر الحذف صراحةً)
+  const handleDeleteFromLog = async (id: string) => {
+    const targetRec = savedLog.find((r) => r.id === id);
     const nextList = savedLog.filter((r) => r.id !== id);
     persistLog(nextList);
     if (editingRecordId === id) {
       resetFormFields();
     }
-    showToast('تم حذف العهدة من السجل');
+    await deleteCloudRecord('financial_custody_records', id);
+
+    // حذف المرفقات التابعة لهذا السجل المحذوف فقط
+    if (targetRec) {
+      const attIds: string[] = [];
+      if (targetRec.receivedAttachment?.attachmentId) {
+        attIds.push(targetRec.receivedAttachment.attachmentId);
+      }
+      (targetRec.settlements || []).forEach((s) => {
+        if (s.attachment?.attachmentId) attIds.push(s.attachment.attachmentId);
+        (s.receiptsAfter || []).forEach((r) => {
+          if (r.attachment?.attachmentId) attIds.push(r.attachment.attachmentId);
+        });
+      });
+      await Promise.all(attIds.map((aid) => deleteCustodyAttachmentFromCloud(aid)));
+    }
+    showToast('تم حذف العهدة من السجل نهائياً');
   };
 
   // عرض تفاصيل الاستلام الأول والتسويات والاستلامات الإضافية داخل السجل مرتبة تحت بعضها عمودياً مع التاريخ والمرفقات بعد المتبقي
@@ -1055,7 +1276,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
               {rec.receivedAttachment ? (
                 <button
                   type="button"
-                  onClick={() => setPreviewAttachment(rec.receivedAttachment!)}
+                  onClick={() => handleOpenAttachmentPreview(rec.receivedAttachment!)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-black transition-all cursor-pointer shadow-2xs"
                   title={rec.receivedAttachment.name}
                 >
@@ -1115,7 +1336,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                     {st.attachment ? (
                       <button
                         type="button"
-                        onClick={() => setPreviewAttachment(st.attachment!)}
+                        onClick={() => handleOpenAttachmentPreview(st.attachment!)}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black transition-all cursor-pointer shadow-2xs"
                         title={st.attachment.name}
                       >
@@ -1176,7 +1397,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                         {rcp.attachment ? (
                           <button
                             type="button"
-                            onClick={() => setPreviewAttachment(rcp.attachment!)}
+                            onClick={() => handleOpenAttachmentPreview(rcp.attachment!)}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-black transition-all cursor-pointer shadow-2xs"
                             title={rcp.attachment.name}
                           >
@@ -1256,7 +1477,11 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
             </div>
 
             <div className="flex-1 overflow-auto p-4 bg-slate-100 flex items-center justify-center">
-              {previewAttachment.type.startsWith('image/') ? (
+              {isLoadingAttachment || !previewAttachment.dataUrl ? (
+                <div className="py-16 text-center text-sm font-black text-slate-600">
+                  جاري تحميل المستند المرفق...
+                </div>
+              ) : previewAttachment.type.startsWith('image/') ? (
                 <img
                   src={previewAttachment.dataUrl}
                   alt={previewAttachment.name}
@@ -1507,7 +1732,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                       <AttachmentControl
                         attachment={receivedAttachment}
                         onChange={setReceivedAttachment}
-                        onPreview={setPreviewAttachment}
+                        onPreview={handleOpenAttachmentPreview}
                         onError={showToast}
                         tone="blue"
                       />
@@ -1582,7 +1807,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                               onChange={(att) =>
                                 updateSettlementField(settle.id, { attachment: att })
                               }
-                              onPreview={setPreviewAttachment}
+                              onPreview={handleOpenAttachmentPreview}
                               onError={showToast}
                               tone="slate"
                             />
@@ -1692,7 +1917,7 @@ export const FinancialCustodyScreen: React.FC<FinancialCustodyScreenProps> = ({
                                     attachment: att
                                   })
                                 }
-                                onPreview={setPreviewAttachment}
+                                onPreview={handleOpenAttachmentPreview}
                                 onError={showToast}
                                 tone="sky"
                               />

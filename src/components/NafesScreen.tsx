@@ -35,6 +35,12 @@ import {
   sanitizeForFirestore
 } from '../lib/api';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import {
+  loadCloudRecords,
+  saveCloudRecord,
+  deleteCloudRecord,
+  mergeAndBackfillCloudRecords
+} from '../lib/cloudPersistence';
 
 interface NafesScreenProps {
   onBack: () => void;
@@ -435,21 +441,36 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
     setAllComplexRecords(localList);
 
     let cancelled = false;
-    getDoc(doc(db, 'nafes_records', firestoreDocId))
-      .then((snap) => {
-        if (cancelled || !snap.exists()) return;
-        const remoteRecords = snap.data()?.records;
-        if (!Array.isArray(remoteRecords)) return;
-        const map = new Map<string, NafesRecord>();
-        localList.forEach((r) => map.set(r.id, r));
-        remoteRecords.forEach((r: any) => {
-          if (r && r.id) {
-            map.set(r.id, normalizeNafesRecord(r));
-          }
-        });
-        const merged = Array.from(map.values()).sort((a, b) =>
-          (b.createdAt || '').localeCompare(a.createdAt || '')
+    Promise.all([
+      loadCloudRecords<NafesRecord>('nafes_items', complexName),
+      getDoc(doc(db, 'nafes_records', firestoreDocId))
+        .then((snap) =>
+          snap.exists() && !snap.data()?.migratedToItems && Array.isArray(snap.data()?.records)
+            ? snap.data()?.records
+            : []
+        )
+        .catch(() => [])
+    ])
+      .then(async ([cloudItems, legacyRemote]) => {
+        if (cancelled) return;
+        const normalizedCloud = cloudItems.map((r) => normalizeNafesRecord(r));
+        const normalizedLegacy = legacyRemote
+          .filter((r: any) => r && r.id)
+          .map((r: any) => normalizeNafesRecord(r));
+        const combinedLocalAndLegacy = [...localList, ...normalizedLegacy];
+        const merged = await mergeAndBackfillCloudRecords(
+          'nafes_items',
+          combinedLocalAndLegacy,
+          normalizedCloud
         );
+        if (normalizedLegacy.length > 0) {
+          setDoc(
+            doc(db, 'nafes_records', firestoreDocId),
+            sanitizeForFirestore({ migratedToItems: true, migratedAt: new Date().toISOString() }),
+            { merge: true }
+          ).catch(() => {});
+        }
+        if (cancelled) return;
         setAllComplexRecords(merged);
         try {
           localStorage.setItem(complexStorageKey, JSON.stringify(merged));
@@ -460,22 +481,13 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [complexStorageKey, firestoreDocId]);
+  }, [complexStorageKey, firestoreDocId, complexName]);
 
   const persistAllRecords = (nextList: NafesRecord[]) => {
     setAllComplexRecords(nextList);
     try {
       localStorage.setItem(complexStorageKey, JSON.stringify(nextList));
     } catch {}
-    setDoc(
-      doc(db, 'nafes_records', firestoreDocId),
-      sanitizeForFirestore({
-        complexName,
-        records: nextList,
-        updatedAt: new Date().toISOString()
-      }),
-      { merge: true }
-    ).catch(() => {});
   };
 
   // السجلات المرتبطة بعام الاختبار المختار حالياً في النموذج (تظهر فوراً بعد الحفظ وعند اختيار نفس العام من الشريط العلوي)
@@ -537,6 +549,7 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
     }
 
     persistAllRecords(nextList);
+    saveCloudRecord('nafes_items', newRecord);
     setEditingRecordId(null);
     if (mode === 'عام') {
       setTotalStudents('');
@@ -568,6 +581,7 @@ export const NafesScreen: React.FC<NafesScreenProps> = ({
   const handleDeleteRecord = (id: string) => {
     const nextList = allComplexRecords.filter((r) => r.id !== id);
     persistAllRecords(nextList);
+    deleteCloudRecord('nafes_items', id);
     if (editingRecordId === id) {
       setEditingRecordId(null);
     }

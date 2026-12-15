@@ -34,6 +34,12 @@ import {
   getAllStaffAdmins,
   getYearScopedStorageKey
 } from '../lib/api';
+import {
+  loadCloudRecords,
+  saveCloudRecord,
+  deleteCloudRecord,
+  mergeAndBackfillCloudRecords
+} from '../lib/cloudPersistence';
 
 interface AbsenceLogScreenProps {
   onBack: () => void;
@@ -268,9 +274,29 @@ export const AbsenceLogScreen: React.FC<AbsenceLogScreenProps> = ({
     loadSavedRecords()
   );
 
+  // جلب السجلات الدائمة من Firestore ودمج/رفع أي سجلات محلية قديمة تلقائياً
   useEffect(() => {
-    setSavedRecords(loadSavedRecords());
-  }, [storageKey]);
+    const localList = loadSavedRecords();
+    setSavedRecords(localList);
+
+    let cancelled = false;
+    loadCloudRecords<AbsenceLogRecord>('absence_log_records', complexName, academicYear)
+      .then((remoteList) =>
+        mergeAndBackfillCloudRecords('absence_log_records', localList, remoteList)
+      )
+      .then((merged) => {
+        if (cancelled) return;
+        setSavedRecords(merged);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(merged));
+        } catch {}
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey, complexName, academicYear]);
 
   const persistRecords = (nextList: AbsenceLogRecord[]) => {
     setSavedRecords(nextList);
@@ -329,6 +355,7 @@ export const AbsenceLogScreen: React.FC<AbsenceLogScreenProps> = ({
     }
 
     persistRecords(nextList);
+    saveCloudRecord('absence_log_records', newRecord);
     setEditingRecordId(null);
   };
 
@@ -347,6 +374,7 @@ export const AbsenceLogScreen: React.FC<AbsenceLogScreenProps> = ({
   const handleDeleteRecord = (id: string) => {
     const nextList = savedRecords.filter((r) => r.id !== id);
     persistRecords(nextList);
+    deleteCloudRecord('absence_log_records', id);
     if (editingRecordId === id) {
       setEditingRecordId(null);
     }

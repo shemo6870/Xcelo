@@ -39,6 +39,7 @@ import {
   getYearScopedStorageKey
 } from '../lib/api';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
+import { loadCloudKeyValue, saveCloudKeyValue } from '../lib/cloudPersistence';
 
 
 interface AssignmentsScreenProps {
@@ -1573,6 +1574,27 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   const [secondarySelectedTracks, setSecondarySelectedTracks] = useState<string[]>(['مسار أهلي', 'مسار نون']);
   const lastGeneratedSignatureRef = useRef<string>('');
 
+  const cloudHydratedKeysRef = useRef<Set<string>>(new Set());
+  const cloudDebounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const scheduleCloudBlobSave = (key: string, payload: any) => {
+    if (!cloudHydratedKeysRef.current.has(key)) return;
+    const prev = cloudDebounceTimersRef.current.get(key);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      saveCloudKeyValue(key, payload);
+      cloudDebounceTimersRef.current.delete(key);
+    }, 1200);
+    cloudDebounceTimersRef.current.set(key, timer);
+  };
+
+  useEffect(() => {
+    return () => {
+      cloudDebounceTimersRef.current.forEach((t) => clearTimeout(t));
+      cloudDebounceTimersRef.current.clear();
+    };
+  }, []);
+
   const masterScheduleCellsStorageKey = `master_schedule_cells_${complexName}_${academicYear}`;
   const [masterScheduleCells, setMasterScheduleCells] = useState<Record<string, string>>(() => {
     try {
@@ -1584,9 +1606,34 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   });
 
   useEffect(() => {
+    let cancelled = false;
+    loadCloudKeyValue<Record<string, string>>(masterScheduleCellsStorageKey)
+      .then((remote) => {
+        if (cancelled) return;
+        cloudHydratedKeysRef.current.add(masterScheduleCellsStorageKey);
+        if (remote && typeof remote === 'object' && Object.keys(remote).length > 0) {
+          setMasterScheduleCells((prev) => {
+            const merged = { ...remote, ...prev };
+            try {
+              localStorage.setItem(masterScheduleCellsStorageKey, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+        }
+      })
+      .catch(() => {
+        cloudHydratedKeysRef.current.add(masterScheduleCellsStorageKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [masterScheduleCellsStorageKey]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(masterScheduleCellsStorageKey, JSON.stringify(masterScheduleCells));
     } catch {}
+    scheduleCloudBlobSave(masterScheduleCellsStorageKey, masterScheduleCells);
   }, [masterScheduleCells, masterScheduleCellsStorageKey]);
 
   const getGradeClassCode = (gradeName: string, classroom: string, trackName?: string): string => {
@@ -1763,11 +1810,36 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   });
 
   useEffect(() => {
+    let cancelled = false;
+    loadCloudKeyValue<Record<string, boolean>>(subjectBookingStorageKey)
+      .then((remote) => {
+        if (cancelled) return;
+        cloudHydratedKeysRef.current.add(subjectBookingStorageKey);
+        if (remote && typeof remote === 'object' && Object.keys(remote).length > 0) {
+          setSubjectBookingLocks((prev) => {
+            const merged = { ...remote, ...prev };
+            try {
+              localStorage.setItem(subjectBookingStorageKey, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+        }
+      })
+      .catch(() => {
+        cloudHydratedKeysRef.current.add(subjectBookingStorageKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subjectBookingStorageKey]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(subjectBookingStorageKey, JSON.stringify(subjectBookingLocks));
     } catch (e) {
       console.warn('Failed to save subject booking locks:', e);
     }
+    scheduleCloudBlobSave(subjectBookingStorageKey, subjectBookingLocks);
   }, [subjectBookingLocks, subjectBookingStorageKey]);
 
   useEffect(() => {
@@ -1795,12 +1867,61 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   });
 
   useEffect(() => {
+    let cancelled = false;
+    loadCloudKeyValue<Record<string, boolean>>(teacherBookingStorageKey)
+      .then((remote) => {
+        if (cancelled) return;
+        cloudHydratedKeysRef.current.add(teacherBookingStorageKey);
+        if (remote && typeof remote === 'object' && Object.keys(remote).length > 0) {
+          setTeacherBookingLocks((prev) => {
+            const merged = { ...remote, ...prev };
+            try {
+              localStorage.setItem(teacherBookingStorageKey, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+        }
+      })
+      .catch(() => {
+        cloudHydratedKeysRef.current.add(teacherBookingStorageKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [teacherBookingStorageKey]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(teacherBookingStorageKey, JSON.stringify(teacherBookingLocks));
     } catch (e) {
       console.warn('Failed to save teacher booking locks:', e);
     }
+    scheduleCloudBlobSave(teacherBookingStorageKey, teacherBookingLocks);
   }, [teacherBookingLocks, teacherBookingStorageKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadCloudKeyValue<Record<string, boolean>>(groupLocksStorageKey)
+      .then((remote) => {
+        if (cancelled) return;
+        cloudHydratedKeysRef.current.add(groupLocksStorageKey);
+        if (remote && typeof remote === 'object' && Object.keys(remote).length > 0) {
+          setTeacherGroupLocks((prev) => {
+            const merged = { ...remote, ...prev };
+            try {
+              localStorage.setItem(groupLocksStorageKey, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+        }
+      })
+      .catch(() => {
+        cloudHydratedKeysRef.current.add(groupLocksStorageKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [groupLocksStorageKey]);
 
   useEffect(() => {
     try {
@@ -1808,6 +1929,7 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
     } catch (e) {
       console.warn('Failed to save group locks:', e);
     }
+    scheduleCloudBlobSave(groupLocksStorageKey, teacherGroupLocks);
   }, [teacherGroupLocks, groupLocksStorageKey]);
 
   const toggleGroupLock = (teacherName: string, dayKey: string, periodNum: number) => {
@@ -1956,11 +2078,36 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   });
 
   useEffect(() => {
+    let cancelled = false;
+    loadCloudKeyValue<Record<string, { from: string; to: string; enabled: boolean }>>(recessStorageKey)
+      .then((remote) => {
+        if (cancelled) return;
+        cloudHydratedKeysRef.current.add(recessStorageKey);
+        if (remote && typeof remote === 'object' && Object.keys(remote).length > 0) {
+          setRecessTimesData((prev) => {
+            const merged = { ...DEFAULT_RECESS_TIMES, ...remote, ...prev };
+            try {
+              localStorage.setItem(recessStorageKey, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+        }
+      })
+      .catch(() => {
+        cloudHydratedKeysRef.current.add(recessStorageKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [recessStorageKey]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(recessStorageKey, JSON.stringify(recessTimesData));
     } catch (e) {
       console.warn('Failed to save recess times:', e);
     }
+    scheduleCloudBlobSave(recessStorageKey, recessTimesData);
   }, [recessTimesData, recessStorageKey]);
 
   const getRecessScopedKey = (recessName: string) =>
@@ -2031,11 +2178,39 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
   });
 
   useEffect(() => {
+    let cancelled = false;
+    loadCloudKeyValue<Array<any>>(deficitStorageKey)
+      .then((remote) => {
+        if (cancelled) return;
+        cloudHydratedKeysRef.current.add(deficitStorageKey);
+        if (Array.isArray(remote) && remote.length > 0) {
+          setDeficitRecords((prev) => {
+            const map = new Map<string, any>();
+            remote.forEach((r) => r && r.id && map.set(r.id, r));
+            prev.forEach((r) => r && r.id && map.set(r.id, r));
+            const merged = Array.from(map.values());
+            try {
+              localStorage.setItem(deficitStorageKey, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+        }
+      })
+      .catch(() => {
+        cloudHydratedKeysRef.current.add(deficitStorageKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deficitStorageKey]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(deficitStorageKey, JSON.stringify(deficitRecords));
     } catch (e) {
       console.warn('Failed to save deficit records:', e);
     }
+    scheduleCloudBlobSave(deficitStorageKey, deficitRecords);
   }, [deficitRecords, deficitStorageKey]);
 
   const deficitSubjectOptions = useMemo(() => {
@@ -4454,6 +4629,16 @@ export const AssignmentsScreen: React.FC<AssignmentsScreenProps> = ({
         const { stage: stg, grade: grd, classroom: cls } = parseGradeKey(currentGradeKey);
         const gKey = getRelationsStorageKey(sys, stg, grd, sem, sec, spTrack, cls);
         localStorage.setItem(gKey, JSON.stringify(nextAllMap[currentGradeKey]));
+      }
+      // مزامنة تلقائية دائمة للعلاقات التدريسية مع Firestore حتى لا تضيع عند إغلاق المتصفح
+      if (records.length > 0) {
+        const prevTimer = cloudDebounceTimersRef.current.get(`master_${masterKey}`);
+        if (prevTimer) clearTimeout(prevTimer);
+        const timer = setTimeout(() => {
+          saveDailyTeacherRowsToFirestore(masterKey, records).catch(() => {});
+          cloudDebounceTimersRef.current.delete(`master_${masterKey}`);
+        }, 1200);
+        cloudDebounceTimersRef.current.set(`master_${masterKey}`, timer);
       }
     } catch {}
   };
